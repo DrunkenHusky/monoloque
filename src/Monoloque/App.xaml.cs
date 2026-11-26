@@ -1,0 +1,76 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using Monoloque.Windows;
+
+namespace Monoloque;
+
+public partial class App : Application;
+
+internal static class Program
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        var app = new App();
+        app.InitializeComponent();
+        if (args is ["--smoke-test", var report])
+            return SmokeTest.Run(report);
+        if (args is ["--capture-previews", var previews])
+            return AppPreviews.Export(previews);
+
+        var background = args is ["--background"];
+        var action = args.Length is 2 or 4 && args[0] == "--action" ? args[1] : null;
+        var output = args.Length == 4 && args[2] == "--output" ? args[3] : null;
+        if (args.Length > 0 && !background &&
+            (action is not ("show" or "start" or "stop" or "screenshot" or "send") ||
+                args.Length == 4 && (output is null || action != "send")))
+            return 2;
+
+        using var mutex = new Mutex(true, @"Local\Monoloque", out var first);
+        if (!first)
+            return background ? 0 : Forward(action ?? "show", output);
+        if (action is "start" or "stop" or "screenshot" or "send")
+            return 1;
+
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
+        Directory.CreateDirectory(root);
+        var panel = new Panel(root);
+        app.MainWindow = panel;
+        panel.StartServices();
+        if (!background)
+            panel.ShowPanel();
+        return app.Run();
+    }
+
+    private static int Forward(string action, string? output)
+    {
+        try
+        {
+            var reply = Automation.RequestAsync(action).GetAwaiter().GetResult();
+            if (reply.Ok && reply.Json is not null)
+            {
+                if (output is null)
+                {
+                    AttachConsole(uint.MaxValue);
+                    Console.WriteLine(reply.Json);
+                }
+                else
+                    File.WriteAllText(output, reply.Json);
+            }
+            else if (!reply.Ok && reply.Message.Length > 0)
+            {
+                AttachConsole(uint.MaxValue);
+                Console.Error.WriteLine(reply.Message);
+            }
+            return reply.Ok ? 0 : 1;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException or OperationCanceledException)
+        {
+            return 1;
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool AttachConsole(uint processId);
+}

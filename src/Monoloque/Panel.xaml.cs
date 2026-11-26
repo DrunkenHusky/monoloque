@@ -1,0 +1,1222 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Monoloque.Core;
+using Monoloque.Windows;
+using Forms = System.Windows.Forms;
+
+namespace Monoloque;
+
+public partial class Panel : Window
+{
+    private enum Phase { Idle, Recording, Busy, Ready, Failed }
+
+    private readonly DraftStore store;
+    private readonly KeyStore keys;
+    private readonly LocalAi local;
+    private readonly Pipeline pipeline;
+    private readonly DispatcherTimer timer;
+    private readonly Stopwatch elapsed = new();
+    private readonly List<Dictation> history = [];
+    private readonly HashSet<string> shotHashes = [];
+    private readonly CancellationTokenSource lifetime = new();
+    private readonly Forms.NotifyIcon tray;
+    private Preferences preferences;
+    private Hotkeys? hotkeys;
+    private HistoryWindow? historyWindow;
+    private HwndSource? source;
+    private Phase phase;
+    private Draft? draft;
+    private MicrophoneCapture? microphone;
+    private FileSystemWatcher? screenshotsWatcher;
+    private CancellationTokenSource? workCancellation;
+    private Task? work;
+    private Task? screenshot;
+    private Task? warmSpeech;
+    private int historyIndex;
+    private bool skipTranslation;
+    private bool skipContext;
+    private bool draggingFile;
+    private bool settingsOpen;
+    private bool closing;
+    private string detail = "";
+    private string? statusOverride;
+    private string? lastProgress;
+
+    private Dictation? Selected => history.Count > 0 ? history[historyIndex] : null;
+    private bool CanStart => !settingsOpen && !closing && workCancellation is null && (phase is Phase.Idle or Phase.Ready);
+
+    internal Panel(string folder, bool forTests = false)
+    {
+        store = new(folder);
+        keys = new(folder);
+        local = new(folder);
+        pipeline = new(local, store, keys);
+        preferences = store.LoadPreferences();
+        T.Apply(preferences.UiLanguage);
+        Desktop.SetTheme(preferences.Theme);
+        InitializeComponent();
+        Topmost = preferences.AlwaysOnTop;
+        var area = SystemParameters.WorkArea;
+        Left = VisibleCoordinate(preferences.Left, SystemParameters.VirtualScreenLeft,
+            SystemParameters.VirtualScreenWidth, area.Right - Width - 22, 94);
+        Top = VisibleCoordinate(preferences.Top, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenHeight, area.Bottom - 199, 54);
+        timer = new DispatcherTimer(TimeSpan.FromMilliseconds(80), DispatcherPriority.Background, Tick, Dispatcher);
+        timer.Stop();
+        Closing += (_, e) =>
+        {
+            if (closing)
+                return;
+            e.Cancel = true;
+            if (phase != Phase.Recording)
+                Hide();
+        };
+
+        tray = new Forms.NotifyIcon { Text = "Monoloque" };
+        if (!forTests)
+        {
+            var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
+            tray.Icon = appIcon ?? System.Drawing.SystemIcons.Application;
+            tray.DoubleClick += (_, _) => ShowPanel(activate: true);
+            UpdateTray();
+            tray.Visible = true;
+            store.CleanWorkDirectories();
+            draft = store.LoadDraft();
+            if (draft is not null)
+            {
+                phase = Phase.Failed;
+                detail = T.Get("Recovery");
+            }
+            CleanScreenshots();
+        }
+        Render();
+    }
+
+    internal void ShowPreview(string state)
+    {
+        preferences = new Preferences { UiLanguage = "de", Theme = "dark", TargetLanguage = "en", IncludeClipboard = true };
+        T.Apply(preferences.UiLanguage);
+        Desktop.SetTheme(preferences.Theme);
+        phase = state switch { "aufnahme" => Phase.Recording, "verarbeitung" => Phase.Busy, _ => Phase.Ready };
+        draft = new Draft { TargetLanguage = "en", IncludeClipboard = true };
+        draft.Screenshots.Add("Konzept.png");
+        draft.CopiedItems.Add("https://example.com/projekt");
+        history.Clear();
+        history.AddRange(AppPreviews.Examples);
+        detail = phase switch
+        {
+            Phase.Recording => "Bildschirm und kopierten Link angehängt",
+            Phase.Busy => "Qwen / NPU · Transkript glätten …",
+            _ => "Whisper / GPU · Qwen / NPU · Mit Strg+V einfügen"
+        };
+        statusOverride = phase == Phase.Ready ? T.Get("Done") : null;
+        Render();
+        if (phase == Phase.Recording)
+        {
+            StatusText.Text = "Aufnahme · 0:18";
+            LevelMeter.Value = .74;
+        }
+        else if (phase == Phase.Busy)
+        {
+            LevelMeter.IsIndeterminate = false;
+            LevelMeter.Value = .45;
+        }
+    }
+
+    internal void ShowPanel(bool activate = false)
+    {
+        if (!IsVisible)
+            Show();
+        if (activate)
+            Activate();
+    }
+
+    internal void StartServices()
+    {
+        new WindowInteropHelper(this).EnsureHandle();
+        _ = Automation.ServeAsync(HandleAutomationAsync, lifetime.Token);
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+        Desktop.ProtectFromCapture(source.Handle);
+        hotkeys = new Hotkeys(source.Handle);
+        ApplyHotkeysAtLaunch();
+        source.AddHook(WindowMessage);
+        Render();
+    }
+
+    private void ApplyHotkeysAtLaunch()
+    {
+        try { hotkeys!.Update(preferences.RecordShortcut, preferences.ScreenshotShortcut, preferences.HistoryShortcut); }
+        catch (Exception error) when (error is FormatException or System.ComponentModel.Win32Exception)
+        {
+            if (phase != Phase.Failed)
+                detail = error.Message;
+        }
+    }
+
+    private IntPtr WindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == Desktop.HotkeyMessage)
+        {
+            var id = wParam.ToInt32();
+            if (id is Hotkeys.Record or Hotkeys.Screenshot or Hotkeys.History)
+            {
+                handled = true;
+                Dispatcher.BeginInvoke(async () =>
+                {
+                    if (id == Hotkeys.History)
+                        ShowHistory();
+                    else if (id == Hotkeys.Record)
+                    {
+                        if (CanStart || phase is Phase.Recording or Phase.Failed)
+                        {
+                            ShowPanel();
+                            await RecordOrStopAsync();
+                        }
+                    }
+                    else if (phase == Phase.Recording)
+                        await CaptureAsync();
+                });
+            }
+        }
+        else if (message == Desktop.ClipboardMessage && phase == Phase.Recording)
+        {
+            Dispatcher.BeginInvoke(async () => await CollectClipboardAsync());
+        }
+        return IntPtr.Zero;
+    }
+
+    private async void MainAction(object sender, RoutedEventArgs e)
+    {
+        if (phase == Phase.Busy)
+            workCancellation?.Cancel();
+        else
+            await RecordOrStopAsync();
+    }
+
+    private async Task RecordOrStopAsync()
+    {
+        if (settingsOpen)
+            return;
+        if (phase == Phase.Failed && draft is not null)
+            await ProcessDraftAsync();
+        else if (phase == Phase.Recording)
+            await StopAsync();
+        else if (CanStart)
+            StartRecording();
+    }
+
+    private bool StartRecording(bool interactive = true)
+    {
+        if (!CanStart || !AllowMicrophone(interactive))
+            return false;
+
+        if (interactive)
+            AskAboutAutoCopy();
+        var next = CreateDraft();
+        MicrophoneCapture? input = null;
+        try
+        {
+            CleanScreenshots();
+            store.SaveDraft(next);
+            input = new MicrophoneCapture(preferences.Microphone, store.AudioPath(next));
+            input.Start();
+            microphone = input;
+            draft = next;
+            phase = Phase.Recording;
+            detail = "";
+            statusOverride = null;
+            elapsed.Restart();
+            timer.Start();
+            shotHashes.Clear();
+            if (preferences.IncludeClipboard || preferences.IncludeSystemScreenshots && preferences.AllowScreenshots)
+                Desktop.ListenToClipboard(source!.Handle, enabled: true);
+            if (preferences.IncludeSystemScreenshots && preferences.AllowScreenshots)
+                StartScreenshotWatcher();
+            Desktop.Sound(preferences.Sounds);
+            Render();
+            _ = ObserveMicrophoneAsync(input);
+            if (warmSpeech is not { IsCompleted: false })
+                warmSpeech = Task.Run(() => local.WarmSpeechAsync(lifetime.Token));
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or InvalidOperationException)
+        {
+            input?.Dispose();
+            SafeDiscard(next);
+            detail = T.Get("MicError");
+            Render();
+            return false;
+        }
+    }
+
+    private bool AllowMicrophone(bool interactive)
+    {
+        if (Desktop.MicrophoneBlocked)
+        {
+            detail = T.Get("MicDisabled");
+            if (interactive && Confirm("OpenMicSettings"))
+                Desktop.OpenMicrophoneSettings();
+            Render();
+            return false;
+        }
+        if (preferences.AllowMicrophone)
+            return true;
+        if (!interactive || !Confirm("MicPrompt"))
+        {
+            detail = T.Get("PermissionNeeded");
+            Render();
+            return false;
+        }
+
+        preferences.AllowMicrophone = true;
+        SavePosition();
+        return true;
+    }
+
+    private void AskAboutAutoCopy()
+    {
+        if (preferences.AutoCopy != "ask")
+            return;
+
+        preferences.AutoCopy = Confirm("AutoCopyPrompt") ? "allow" : "deny";
+        SavePosition();
+    }
+
+    private bool Confirm(string message)
+    {
+        ShowPanel(activate: true);
+        return MessageBox.Show(this, T.Get(message), "Monoloque", MessageBoxButton.YesNo,
+            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
+    private Draft CreateDraft() => new()
+    {
+        Language = preferences.Language,
+        TargetLanguage = skipTranslation ? "" : preferences.TargetLanguage,
+        IncludeContext = !skipContext && preferences.Context.Length > 0,
+        IncludeClipboard = preferences.IncludeClipboard
+    };
+
+    private async Task ObserveMicrophoneAsync(MicrophoneCapture input)
+    {
+        try { await input.Completion; }
+        catch (Exception) when (phase != Phase.Recording || microphone != input) { }
+        catch (Exception)
+        {
+            phase = Phase.Failed;
+            EndRecordingListeners();
+            input.Dispose();
+            microphone = null;
+            detail = T.Get("MicError");
+            Render();
+        }
+    }
+
+    private void Tick(object? sender, EventArgs e)
+    {
+        if (phase != Phase.Recording || microphone is null)
+            return;
+
+        LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
+        UpdateRecordingStatus();
+        if (elapsed.Elapsed.TotalMinutes >= preferences.MaxMinutes)
+            _ = StopAsync();
+    }
+
+    private async Task StopAsync()
+    {
+        if (phase != Phase.Recording || microphone is null)
+            return;
+
+        phase = Phase.Busy;
+        EndRecordingListeners();
+        Render();
+        try
+        {
+            if (screenshot is not null)
+                await screenshot;
+            await EndMicrophoneAsync();
+            await ProcessDraftAsync();
+        }
+        catch (Exception)
+        {
+            phase = Phase.Failed;
+            detail = T.Get("MicError");
+            Render();
+        }
+    }
+
+    private async Task EndMicrophoneAsync()
+    {
+        if (microphone is not { } input)
+            return;
+
+        microphone = null;
+        try { await input.StopAsync(); }
+        finally { input.Dispose(); }
+    }
+
+    private void EndRecordingListeners()
+    {
+        elapsed.Stop();
+        timer.Stop();
+        if (source is not null)
+            Desktop.ListenToClipboard(source.Handle, enabled: false);
+        screenshotsWatcher?.Dispose();
+        screenshotsWatcher = null;
+    }
+
+    private async Task ProcessDraftAsync()
+    {
+        if (draft is not { } pending)
+            return;
+
+        try
+        {
+            store.SaveDraft(pending);
+            await RunWorkAsync(async (progress, token) =>
+            {
+                Dictation result;
+                try { result = await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
+                catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
+
+                store.Complete(pending);
+                draft = null;
+                skipContext = false;
+                skipTranslation = false;
+                history.Insert(0, result);
+                if (history.Count > 10)
+                    history.RemoveAt(10);
+                historyIndex = 0;
+                historyWindow?.SetEntries(history);
+                phase = Phase.Ready;
+                detail = result.Notice ?? result.Engine;
+                Render();
+                if (preferences.AutoCopy == "allow")
+                    await CopyResultAsync(result, firstCopy: true);
+            });
+        }
+        catch (Exception error)
+        {
+            phase = Phase.Failed;
+            detail = error is OperationCanceledException ? T.Get("Recovery") : error.Message;
+            Render();
+        }
+    }
+
+    private async Task RunWorkAsync(Func<Action<string>, CancellationToken, Task> operation)
+    {
+        phase = Phase.Busy;
+        detail = T.Get("Working");
+        statusOverride = null;
+        lastProgress = null;
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        workCancellation = cancellation;
+        Render();
+        void Progress(string text) => Dispatcher.BeginInvoke(() =>
+        {
+            if (workCancellation == cancellation && phase == Phase.Busy && text != lastProgress)
+            {
+                lastProgress = text;
+                detail = text;
+                RenderDetails();
+            }
+        }, DispatcherPriority.Background);
+
+        try
+        {
+            work = operation(Progress, cancellation.Token);
+            await work;
+        }
+        finally
+        {
+            work = null;
+            workCancellation = null;
+            cancellation.Dispose();
+            Render();
+        }
+    }
+
+    private async Task PrepareModelsAsync()
+    {
+        var previous = phase;
+        try
+        {
+            await RunWorkAsync(async (progress, token) =>
+            {
+                var label = await Task.Run(() => local.PrepareAsync(includeText: true, progress, token), token);
+                detail = T.Format("Prepared", label);
+            });
+        }
+        catch (Exception error)
+        {
+            detail = error is OperationCanceledException ? T.Get("Cancel") : error.Message;
+        }
+        finally
+        {
+            phase = previous;
+            Render();
+        }
+    }
+
+    private async void DiscardClick(object sender, RoutedEventArgs e) => await DiscardAsync();
+
+    private async Task DiscardAsync()
+    {
+        if (draft is not { } pending || phase is not (Phase.Recording or Phase.Failed))
+            return;
+
+        phase = Phase.Busy;
+        EndRecordingListeners();
+        Render();
+        if (screenshot is not null)
+            await screenshot;
+        try { await EndMicrophoneAsync(); }
+        catch (Exception) { }
+        try
+        {
+            store.Discard(pending);
+            draft = null;
+            skipTranslation = false;
+            skipContext = false;
+            phase = history.Count > 0 ? Phase.Ready : Phase.Idle;
+            detail = "";
+            statusOverride = null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            phase = Phase.Failed;
+            detail = error.Message;
+        }
+        Render();
+    }
+
+    private void SafeDiscard(Draft pending)
+    {
+        try { store.Discard(pending); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private async void TakeShot(object sender, RoutedEventArgs e) => await CaptureAsync();
+
+    private async Task<bool> CaptureAsync(bool interactive = true)
+    {
+        if (phase != Phase.Recording || screenshot is not null || draft is not { } pending)
+            return false;
+
+        var captured = false;
+        async Task CaptureCore()
+        {
+            try
+            {
+                if (!preferences.AllowScreenshots)
+                {
+                    if (!interactive || !Confirm("ScreenPrompt") || phase != Phase.Recording || draft != pending)
+                        return;
+                    preferences.AllowScreenshots = true;
+                    SavePosition();
+                }
+                if (preferences.ScreenshotFolder.Length == 0)
+                {
+                    var folder = SettingsWindow.SelectFolder(this, Desktop.Downloads);
+                    if (folder is null || draft != pending || phase != Phase.Recording)
+                        return;
+                    preferences.ScreenshotFolder = Path.Combine(folder, "Monoloque");
+                    store.SavePreferences(preferences);
+                }
+
+                var wasVisible = IsVisible;
+                if (wasVisible)
+                    Hide();
+                try
+                {
+                    // Let DWM redraw the desktop behind the panel before taking a GDI capture.
+                    await Task.Delay(80);
+                    captured = SaveScreenshot(pending, Desktop.CaptureScreen());
+                }
+                finally
+                {
+                    if (wasVisible && !closing)
+                        ShowPanel();
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                System.ComponentModel.Win32Exception or ExternalException)
+            {
+                detail = T.Get("ShotError");
+                RenderDetails();
+            }
+        }
+
+        var operation = CaptureCore();
+        screenshot = operation;
+        try { await operation; }
+        finally { screenshot = null; }
+        return captured;
+    }
+
+    private bool SaveScreenshot(Draft pending, BitmapSource image)
+    {
+        var hash = Desktop.PixelHash(image);
+        if (!shotHashes.Add(hash))
+            return true;
+
+        var folder = preferences.ScreenshotFolder.Length > 0
+            ? preferences.ScreenshotFolder : Path.Combine(Desktop.Downloads, "Monoloque");
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, $"Monoloque-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-{Guid.NewGuid():N}.png");
+        try
+        {
+            Desktop.SavePng(image, path);
+            pending.Screenshots.Add(path);
+            store.SaveDraft(pending);
+        }
+        catch
+        {
+            pending.Screenshots.Remove(path);
+            shotHashes.Remove(hash);
+            DraftStore.TryDelete(path);
+            throw;
+        }
+
+        Desktop.Sound(preferences.Sounds);
+        Render();
+        return true;
+    }
+
+    private void StartScreenshotWatcher()
+    {
+        var folder = preferences.SystemScreenshotFolder.Length == 0 ? Desktop.WindowsScreenshots : preferences.SystemScreenshotFolder;
+        if (!Directory.Exists(folder))
+            return;
+
+        try
+        {
+            screenshotsWatcher = new FileSystemWatcher(folder, "*.png");
+            screenshotsWatcher.Created += (_, e) => QueueSystemScreenshot(e.FullPath);
+            screenshotsWatcher.Renamed += (_, e) => QueueSystemScreenshot(e.FullPath);
+            screenshotsWatcher.EnableRaisingEvents = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            screenshotsWatcher?.Dispose();
+            screenshotsWatcher = null;
+        }
+    }
+
+    private void QueueSystemScreenshot(string path)
+    {
+        if (DraftStore.IsMonoloqueScreenshot(path))
+            return;
+
+        Dispatcher.BeginInvoke(async () =>
+        {
+            var pending = draft;
+            for (var attempt = 0; attempt < 3 && phase == Phase.Recording && draft == pending && pending is not null; attempt++)
+            {
+                BitmapSource image;
+                try
+                {
+                    using var file = File.OpenRead(path);
+                    image = Desktop.DecodeImage(file);
+                }
+                catch (Exception error) when (error is IOException or NotSupportedException or COMException)
+                {
+                    await Task.Delay(110);
+                    continue;
+                }
+
+                try { SaveScreenshot(pending, image); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException)
+                { detail = T.Get("ShotError"); RenderDetails(); }
+                return;
+            }
+        });
+    }
+
+    private async Task CollectClipboardAsync()
+    {
+        var pending = draft;
+        for (var attempt = 0; attempt < 3 && draft == pending && pending is not null && phase == Phase.Recording; attempt++)
+        {
+            try
+            {
+                var data = Desktop.ReadClipboard();
+                if (data is null)
+                    return;
+
+                if (preferences.AllowScreenshots && preferences.IncludeSystemScreenshots && data.GetDataPresent(DataFormats.Bitmap))
+                {
+                    var image = System.Windows.Clipboard.GetImage();
+                    if (image is not null)
+                        SaveScreenshot(pending, image);
+                }
+
+                if (preferences.IncludeClipboard && pending.IncludeClipboard && pending.CopiedItems.Count < 30)
+                {
+                    if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
+                        AddCopied(pending, files);
+                    else if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string text)
+                        AddCopied(pending, [text]);
+                    Render();
+                }
+                return;
+            }
+            catch (ExternalException) { await Task.Delay(65); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException) { return; }
+        }
+    }
+
+    private static void AddCopied(Draft pending, IEnumerable<string> items)
+    {
+        foreach (var item in items)
+        {
+            var text = item.Trim();
+            if (text.Length is > 0 and <= 8192 && !pending.CopiedItems.Contains(text))
+                pending.CopiedItems.Add(text);
+            if (pending.CopiedItems.Count >= 30)
+                break;
+        }
+    }
+
+    private void CleanScreenshots()
+    {
+        if (!preferences.CleanScreenshots)
+            return;
+
+        var folder = preferences.ScreenshotFolder.Length == 0 ? Path.Combine(Desktop.Downloads, "Monoloque") : preferences.ScreenshotFolder;
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                var cutoff = DateTime.UtcNow.AddDays(-7);
+                foreach (var file in Directory.EnumerateFiles(folder, "Monoloque-*.png"))
+                {
+                    if (DraftStore.IsMonoloqueScreenshot(file) &&
+                        draft?.Screenshots.Contains(file, StringComparer.OrdinalIgnoreCase) != true &&
+                        File.GetLastWriteTimeUtc(file) < cutoff)
+                        DraftStore.TryDelete(file);
+                }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private void ToggleClipboard(object sender, RoutedEventArgs e)
+    {
+        if (phase == Phase.Recording && draft is { } pending)
+            pending.IncludeClipboard = !pending.IncludeClipboard;
+        Render();
+    }
+
+    private void ToggleContext(object sender, RoutedEventArgs e)
+    {
+        if (phase == Phase.Recording && draft is { } pending)
+            pending.IncludeContext = !pending.IncludeContext;
+        else
+            skipContext = !skipContext;
+        Render();
+    }
+
+    private void ToggleTranslation(object sender, RoutedEventArgs e)
+    {
+        if (phase == Phase.Recording && draft is { } pending)
+            pending.TargetLanguage = pending.TargetLanguage.Length == 0 ? preferences.TargetLanguage : "";
+        else
+            skipTranslation = !skipTranslation;
+        Render();
+    }
+
+    private async void OpenFile(object sender, RoutedEventArgs e)
+    {
+        if (!CanStart)
+            return;
+        var picker = new OpenFileDialog
+        {
+            Title = T.Get("OpenAudio"),
+            Filter = "Audio & Video|*.wav;*.mp3;*.m4a;*.aac;*.mp4;*.mov;*.wma;*.wmv;*.flac;*.ogg;*.opus;*.webm;*.mkv|*.*|*.*"
+        };
+        if (picker.ShowDialog(this) == true)
+            await ProcessFileAsync(picker.FileName);
+    }
+
+    private bool CanAccept(DragEventArgs e) =>
+        CanStart && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files && File.Exists(files[0]);
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        draggingFile = CanAccept(e);
+        e.Effects = draggingFile ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+        RenderDetails();
+    }
+
+    private void OnDragLeave(object sender, DragEventArgs e)
+    {
+        draggingFile = false;
+        RenderDetails();
+    }
+
+    private async void OnDrop(object sender, DragEventArgs e)
+    {
+        draggingFile = false;
+        RenderDetails();
+        if (CanAccept(e) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        {
+            e.Handled = true;
+            await ProcessFileAsync(files[0]);
+        }
+    }
+
+    private async Task ProcessFileAsync(string path)
+    {
+        if (!CanStart)
+            return;
+        AskAboutAutoCopy();
+        var defaults = CreateDraft();
+        draft = new Draft
+        {
+            ImportedFile = path,
+            Language = defaults.Language,
+            TargetLanguage = defaults.TargetLanguage,
+            IncludeContext = defaults.IncludeContext
+        };
+        await ProcessDraftAsync();
+    }
+
+    private async void CopyText(object sender, RoutedEventArgs e)
+    {
+        if (Selected is { } selected)
+            await CopyResultAsync(selected);
+    }
+
+    private async Task CopyResultAsync(Dictation result, bool firstCopy = false)
+    {
+        var clipboardText = result.ClipboardText;
+        try
+        {
+            await Desktop.CopyAsync(clipboardText);
+            statusOverride = T.Get("Done");
+            detail = result.Notice ?? result.Engine + " · " + T.Get("PasteHint");
+        }
+        catch (ExternalException)
+        {
+            statusOverride = null;
+            detail = T.Get("ClipboardError");
+            RenderDetails();
+            return;
+        }
+
+        RenderDetails();
+        if (firstCopy && preferences.EnableAutomation && preferences.AfterCopy.Length > 0)
+        {
+            try { await Automation.RunTargetAsync(preferences.AfterCopy, clipboardText); }
+            catch (Exception) { detail = T.Get("SendError"); RenderDetails(); }
+        }
+    }
+
+    private async void CopyImages(object sender, RoutedEventArgs e)
+    {
+        var files = Selected?.Screenshots.Where(File.Exists).ToArray() ?? [];
+        if (files.Length == 0)
+            return;
+
+        try
+        {
+            await Desktop.CopyAsync("", files);
+            detail = T.Get("ImagesCopied");
+        }
+        catch (ExternalException) { detail = T.Get("ClipboardError"); }
+        RenderDetails();
+    }
+
+    private async void PreviousClick(object sender, RoutedEventArgs e) => await ChangeHistoryAsync(1);
+    private async void NextClick(object sender, RoutedEventArgs e) => await ChangeHistoryAsync(-1);
+
+    private async Task ChangeHistoryAsync(int offset)
+    {
+        var index = historyIndex + offset;
+        if (phase != Phase.Ready || index < 0 || index >= history.Count)
+            return;
+
+        historyIndex = index;
+        Render();
+        await CopyResultAsync(history[index]);
+    }
+
+    private void ShowHistoryClick(object sender, RoutedEventArgs e) => ShowHistory();
+
+    private void ShowHistory()
+    {
+        if (settingsOpen || closing)
+            return;
+        if (historyWindow is not null)
+        {
+            historyWindow.Close();
+            return;
+        }
+
+        historyWindow = new HistoryWindow(history, CopyHistoryAsync, ClearHistory) { Topmost = Topmost };
+        historyWindow.Closed += (_, _) => historyWindow = null;
+        historyWindow.Show();
+        historyWindow.Activate();
+    }
+
+    private async Task<bool> CopyHistoryAsync(int index)
+    {
+        if (index < 0 || index >= history.Count)
+            return false;
+
+        try
+        {
+            await Desktop.CopyAsync(history[index].ClipboardText);
+            if (phase == Phase.Ready)
+            {
+                historyIndex = index;
+                statusOverride = T.Get("Done");
+                var result = history[index];
+                detail = result.Notice ?? result.Engine + " · " + T.Get("PasteHint");
+                Render();
+            }
+            return true;
+        }
+        catch (ExternalException) { return false; }
+    }
+
+    private void ClearHistory()
+    {
+        history.Clear();
+        historyIndex = 0;
+        historyWindow?.SetEntries(history);
+        if (phase == Phase.Ready)
+        {
+            phase = Phase.Idle;
+            detail = "";
+            statusOverride = null;
+        }
+        Render();
+    }
+
+    private async void SendClick(object sender, RoutedEventArgs e)
+    {
+        if (Selected is not { } result || !preferences.EnableAutomation)
+            return;
+
+        if (preferences.SendTo.Length == 0)
+        {
+            var save = new SaveFileDialog { Filter = "JSON (*.json)|*.json", FileName = "Monoloque.json" };
+            if (save.ShowDialog(this) != true)
+                return;
+            try
+            {
+                await File.WriteAllTextAsync(save.FileName, Automation.Export(result));
+                detail = T.Get("Sent");
+            }
+            catch (IOException) { detail = T.Get("SendError"); }
+            catch (UnauthorizedAccessException) { detail = T.Get("SendError"); }
+        }
+        else
+        {
+            detail = (await SendAsync(result)).Message;
+        }
+        RenderDetails();
+    }
+
+    private async Task<AutomationReply> SendAsync(Dictation result)
+    {
+        var payload = Automation.Export(result);
+        if (preferences.SendTo.Length > 0)
+        {
+            try { await Automation.RunTargetAsync(preferences.SendTo, payload); }
+            catch (Exception) { return new(false, T.Get("SendError")); }
+        }
+
+        return new(true, T.Get("Sent"), payload);
+    }
+
+    private async Task<AutomationReply> HandleAutomationAsync(string command)
+    {
+        if (command == "show")
+        {
+            ShowPanel(activate: true);
+            return new(true, "");
+        }
+        if (!preferences.EnableAutomation)
+            return new(false, T.Get("AutomationOff"));
+        if (command == "start" && CanStart)
+        {
+            ShowPanel();
+            return new(StartRecording(interactive: false), detail);
+        }
+        if (command == "stop" && phase == Phase.Recording)
+        {
+            _ = StopAsync();
+            return new(true, "");
+        }
+        if (command == "screenshot" && phase == Phase.Recording)
+        {
+            if (!preferences.AllowScreenshots)
+                return new(false, T.Get("PermissionNeeded"));
+            if (preferences.ScreenshotFolder.Length == 0)
+                return new(false, T.Get("ShotFolderRequired"));
+            return new(await CaptureAsync(interactive: false), detail);
+        }
+        if (command == "send" && phase == Phase.Ready && Selected is { } result)
+            return await SendAsync(result);
+
+        return new(false, T.Get(command == "screenshot" && preferences.ScreenshotFolder.Length == 0
+            ? "ShotFolderRequired" : "AutomationBusy"));
+    }
+
+    private async void OpenSettings(object sender, RoutedEventArgs e) => await SettingsAsync();
+
+    private async Task SettingsAsync()
+    {
+        if (settingsOpen || phase is Phase.Recording or Phase.Busy)
+            return;
+
+        ShowPanel(activate: true);
+        var hasKey = false;
+        try { hasKey = keys.Load() is { Length: > 0 }; }
+        catch (System.Security.Cryptography.CryptographicException) { }
+        catch (IOException) { }
+        var window = new SettingsWindow(preferences, hasKey, ApplyPreferences) { Owner = this };
+        settingsOpen = true;
+        hotkeys?.Dispose();
+        try { window.ShowDialog(); }
+        finally
+        {
+            ApplyHotkeysAtLaunch();
+            settingsOpen = false;
+        }
+        Render();
+        if (window.PrepareRequested)
+            await PrepareModelsAsync();
+    }
+
+    private void ApplyPreferences(Preferences value, string? key)
+    {
+        var previous = preferences;
+        hotkeys!.Update(value.RecordShortcut, value.ScreenshotShortcut, value.HistoryShortcut);
+        try
+        {
+            if (key is not null)
+                keys.Save(key);
+            if (value.LaunchAtLogin != previous.LaunchAtLogin)
+                Desktop.LaunchAtLogin(value.LaunchAtLogin);
+            store.SavePreferences(value);
+        }
+        catch
+        {
+            hotkeys.Update(previous.RecordShortcut, previous.ScreenshotShortcut, previous.HistoryShortcut);
+            throw;
+        }
+
+        preferences = value;
+        Topmost = value.AlwaysOnTop;
+        if (previous.UiLanguage != value.UiLanguage)
+        {
+            T.Apply(value.UiLanguage);
+            UpdateTray();
+            statusOverride = null;
+            detail = "";
+        }
+        Desktop.SetTheme(value.Theme);
+        skipTranslation = false;
+        skipContext = false;
+    }
+
+    private void UpdateTray()
+    {
+        var menu = new Forms.ContextMenuStrip();
+        menu.Items.Add(T.Get("Show"), null, (_, _) => ShowPanel(activate: true));
+        menu.Items.Add(T.Get("History"), null, (_, _) => ShowHistory());
+        menu.Items.Add(T.Get("Settings"), null, async (_, _) => await SettingsAsync());
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        menu.Items.Add(T.Get("Quit"), null, async (_, _) => await QuitAsync());
+        tray.ContextMenuStrip?.Dispose();
+        tray.ContextMenuStrip = menu;
+    }
+
+    private async Task QuitAsync()
+    {
+        if (closing)
+            return;
+
+        closing = true;
+        await lifetime.CancelAsync();
+        if (phase == Phase.Recording)
+            EndRecordingListeners();
+        if (screenshot is not null)
+            await screenshot;
+        try { await EndMicrophoneAsync(); }
+        catch (Exception) { }
+        if (work is not null)
+        {
+            try { await work; }
+            catch (Exception) { }
+        }
+        SavePosition();
+        hotkeys?.Dispose();
+        historyWindow?.Close();
+        tray.Visible = false;
+        tray.ContextMenuStrip?.Dispose();
+        tray.Dispose();
+        if (warmSpeech is not null)
+        {
+            try { await warmSpeech; }
+            catch (Exception) { }
+        }
+        local.Dispose();
+        lifetime.Dispose();
+        Close();
+        Application.Current.Shutdown();
+    }
+
+    private void HidePanel(object sender, RoutedEventArgs e)
+    {
+        if (phase != Phase.Recording)
+            Hide();
+    }
+
+    private void DragHeader(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 2 && phase != Phase.Recording)
+        {
+            Hide();
+            return;
+        }
+        if (e.LeftButton == MouseButtonState.Pressed)
+        {
+            DragMove();
+            SavePosition();
+        }
+    }
+
+    private void SavePosition()
+    {
+        preferences.Left = Left;
+        preferences.Top = Top;
+        try { store.SavePreferences(preferences); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private async void PanelKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && e.OriginalSource is not Button)
+        {
+            e.Handled = true;
+            await RecordOrStopAsync();
+        }
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            if (phase is Phase.Failed or Phase.Recording)
+                await DiscardAsync();
+            else if (phase == Phase.Busy)
+                workCancellation?.Cancel();
+            else
+                Hide();
+        }
+    }
+
+    private void Render()
+    {
+        var recording = phase == Phase.Recording;
+        var ready = phase == Phase.Ready;
+        var pending = draft;
+        var result = Selected;
+        MainLabel.Text = T.Get(phase switch
+        {
+            Phase.Recording => "Stop", Phase.Busy => "Cancel", Phase.Failed => "Retry", _ => "Start"
+        });
+        MainGlyph.Text = phase switch
+        {
+            Phase.Recording => "\uE71A", Phase.Busy => "\uE711", Phase.Failed => "\uE72C", _ => "\uE720"
+        };
+        MainButton.IsEnabled = phase == Phase.Busy ? workCancellation is not null : CanStart || recording || phase == Phase.Failed;
+        MainButton.SetResourceReference(BackgroundProperty, recording ? "Error" : "Accent");
+        MainButton.SetResourceReference(BorderBrushProperty, recording ? "Error" : "Accent");
+        HistoryButton.ToolTip = T.Get("History") + (preferences.HistoryShortcut.Length > 0 ? " · " + preferences.HistoryShortcut : "");
+        SettingsButton.IsEnabled = phase is not (Phase.Recording or Phase.Busy);
+        HideButton.IsEnabled = !recording;
+        DiscardButton.Visibility = Visible(recording || phase == Phase.Failed);
+        ShotButton.Visibility = Visible(recording);
+        ShotCount.Text = pending?.Screenshots.Count > 0 ? $"  {pending.Screenshots.Count}" : "";
+        ClipboardButton.Visibility = Visible(recording && preferences.IncludeClipboard);
+        ClipboardCount.Text = pending?.CopiedItems.Count > 0 ? $"  {pending.CopiedItems.Count}" : "";
+        SetHighlight(ClipboardButton, pending?.IncludeClipboard == true);
+        ContextButton.Visibility = Visible((recording || CanStart) && preferences.Context.Length > 0);
+        SetHighlight(ContextButton, recording ? pending?.IncludeContext == true : !skipContext);
+        TranslateButton.Visibility = Visible((recording || CanStart) && preferences.TargetLanguage.Length > 0);
+        var translate = recording ? pending?.TargetLanguage.Length > 0 : !skipTranslation;
+        TargetLabel.Text = translate && preferences.TargetLanguage.Length > 0
+            ? " " + preferences.TargetLanguage[..2].ToUpperInvariant() : "";
+        TranslateButton.ToolTip = translate ? T.Format("TranslateOn", Core.Language.NameOf(preferences.TargetLanguage)) : T.Get("TranslateOff");
+        SetHighlight(TranslateButton, translate);
+        OpenFileButton.Visibility = Visible(CanStart);
+        SendButton.Visibility = Visible(ready && result is not null && preferences.EnableAutomation);
+        CopyTextButton.Visibility = Visible(ready && result is not null);
+        CopyImagesButton.Visibility = Visible(ready && result?.Screenshots.Any(File.Exists) == true);
+        PreviousButton.Visibility = NextButton.Visibility = Visible(ready && history.Count > 1);
+        PreviousButton.IsEnabled = historyIndex < history.Count - 1;
+        NextButton.IsEnabled = historyIndex > 0;
+        MeterRow.Visibility = Visible(recording || phase == Phase.Busy);
+        LevelMeter.IsIndeterminate = phase == Phase.Busy;
+        Preview.Visibility = Visible(ready && result is not null);
+        if (ready && result is not null && Preview.Text != result.Text)
+        {
+            Preview.Text = result.Text;
+            Preview.FlowDirection = Core.Language.IsRightToLeft(result.Text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        }
+        RenderDetails();
+    }
+
+    private void RenderDetails()
+    {
+        if (phase == Phase.Recording)
+        {
+            UpdateRecordingStatus();
+            return;
+        }
+
+        StatusText.Text = draggingFile ? T.Get("DropHere") : (phase == Phase.Ready ? statusOverride : null) ?? T.Get(phase switch
+        {
+            Phase.Ready => "Result", Phase.Failed => "Failed", Phase.Busy => "Working", _ => "Ready"
+        });
+        var fallback = phase == Phase.Failed ? T.Get("RetryHint") : phase == Phase.Idle && preferences.RecordShortcut.Length > 0
+            ? preferences.RecordShortcut + " · " + T.Get("DropHint") : T.Get("DropHint");
+        DetailText.Text = detail.Length == 0 && phase != Phase.Ready ? fallback : detail;
+        DetailText.ToolTip = DetailText.Text;
+    }
+
+    private void UpdateRecordingStatus()
+    {
+        StatusText.Text = T.Get("Recording") + $" · {(int)elapsed.Elapsed.TotalMinutes}:{elapsed.Elapsed.Seconds:00}";
+        DetailText.Text = detail.Length == 0 ? T.Get("Stop") + " · " + preferences.RecordShortcut : detail;
+        DetailText.ToolTip = DetailText.Text;
+    }
+
+    private static void SetHighlight(Button button, bool on) =>
+        button.SetResourceReference(BorderBrushProperty, on ? "Accent" : "Stroke");
+
+    private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
+
+    private static double VisibleCoordinate(double? value, double start, double size, double fallback, double grip) =>
+        value is { } coordinate && coordinate >= start - grip && coordinate <= start + size - grip ? coordinate : fallback;
+}

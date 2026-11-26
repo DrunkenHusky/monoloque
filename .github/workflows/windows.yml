@@ -1,0 +1,168 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: monoloque-windows-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+
+      - name: Resolve app and installer versions
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          if ($version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$') {
+            throw 'Directory.Build.props must specify a SemVer version'
+          }
+          $core = ($version -split '-', 2)[0]
+          if (($core -split '\.' | Where-Object { [int]$_ -gt 65535 }).Count -gt 0) {
+            throw 'Windows version fields must be 65535 or smaller'
+          }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            if ($env:GITHUB_REF_NAME -cne "v$version") {
+              throw "Tag $env:GITHUB_REF_NAME must match v$version"
+            }
+          } else {
+            $suffix = if ($version.Contains('-')) { ".ci" } else { "-ci" }
+            $version = "$version$suffix.$env:GITHUB_RUN_NUMBER.$env:GITHUB_RUN_ATTEMPT"
+          }
+
+          "semver=$version" >> $env:GITHUB_OUTPUT
+          "file_version=$core.0" >> $env:GITHUB_OUTPUT
+
+      - name: Restore and publish self-contained Windows app
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.semver }}
+        run: |
+          $project = 'src/Monoloque/Monoloque.csproj'
+          dotnet restore $project --locked-mode -r "win-$env:ARCH" -p:SelfContained=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish $project --no-restore -c Release -r "win-$env:ARCH" --self-contained true `
+            -p:ContinuousIntegrationBuild=true "-p:Version=$env:VERSION" -o artifacts/app
+
+      - name: Build Inno Setup installer
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.semver }}
+          FILE_VERSION: ${{ steps.version.outputs.file_version }}
+        run: |
+          $compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $compilerSetup
+          if ((Get-FileHash $compilerSetup -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b') {
+            throw 'Inno Setup download did not match its pinned SHA-256'
+          }
+          $inno = Join-Path $env:RUNNER_TEMP 'inno'
+          $setup = Start-Process $compilerSetup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$inno""") -Wait -PassThru
+          if ($setup.ExitCode) { throw "Inno Setup installation failed ($($setup.ExitCode))" }
+          $publish = (Resolve-Path 'artifacts/app').Path
+          $destination = (New-Item -ItemType Directory -Path 'artifacts/installers' -Force).FullName
+
+          & (Join-Path $inno 'ISCC.exe') "/DAppSemVer=$env:VERSION" "/DFileVersion=$env:FILE_VERSION" `
+            "/DArch=$env:ARCH" "/DPublishPath=$publish" "/DOutputPath=$destination" 'packaging/Monoloque.iss'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Install and exercise the published app on Windows
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $exe = (Get-ChildItem 'artifacts/installers' -Filter '*.exe').FullName
+          $setup = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
+          if ($setup.ExitCode) { throw "Monoloque installation failed ($($setup.ExitCode))" }
+          $report = Join-Path $env:RUNNER_TEMP 'monoloque-smoke.txt'
+          $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--smoke-test', """$report""") -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows smoke test failed ($($app.ExitCode))" }
+
+      - name: Render UI previews from the installed application
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $destination = (New-Item -ItemType Directory -Path 'artifacts/previews' -Force).FullName
+          $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--capture-previews', """$destination""") -Wait -PassThru
+          if (Test-Path (Join-Path $destination 'preview-error.txt')) { Get-Content (Join-Path $destination 'preview-error.txt') }
+          if ($app.ExitCode -or (Get-ChildItem $destination -Filter '*.png').Count -ne 4) {
+            throw "Screenshot rendering failed ($($app.ExitCode))"
+          }
+
+      - uses: actions/upload-artifact@v6
+        if: matrix.arch == 'x64'
+        with:
+          name: windows-ui-previews
+          path: artifacts/previews/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Record installer checksum
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'artifacts/installers' -Filter '*.exe'
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Set-Content -Encoding ascii "$($exe.FullName).sha256"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Monoloque-${{ steps.version.outputs.semver }}-win-${{ matrix.arch }}
+          path: artifacts/installers/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    name: Publish versioned installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          path: installers
+          pattern: Monoloque-*-win-*
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for arch in x64 arm64; do
+            file="Monoloque-${GITHUB_REF_NAME#v}-win-$arch-setup.exe"
+            (cd installers && sha256sum --check "$file.sha256")
+          done
+          extra=()
+          if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then extra+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" installers/* --verify-tag --title "Monoloque $GITHUB_REF_NAME" \
+            --notes-file packaging/release-notes.md "${extra[@]}"

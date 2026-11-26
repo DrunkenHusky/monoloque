@@ -1,0 +1,183 @@
+<Window x:Class="Monoloque.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        FontFamily="Segoe UI" FontSize="14" Foreground="{DynamicResource Ink}" Background="{DynamicResource Panel}"
+        Title="{DynamicResource Settings}" Width="680" Height="660" MinWidth="560" MinHeight="480"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False">
+  <Window.Resources>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="{DynamicResource Surface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="0,4,0,12"/>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="{DynamicResource Surface}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="Margin" Value="0,4,0,0"/>
+    </Style>
+    <Style TargetType="ComboBox">
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Margin" Value="0,4,0,12"/>
+    </Style>
+    <Style TargetType="CheckBox">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+    <Style x:Key="FieldLabel" TargetType="Label">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style TargetType="TabItem">
+      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
+      <Setter Property="Padding" Value="13,9"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="TabItem">
+            <Border x:Name="TabBorder" Padding="{TemplateBinding Padding}" Margin="0,0,4,1"
+                    Background="{DynamicResource Surface}" CornerRadius="6,6,0,0">
+              <ContentPresenter ContentSource="Header"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="TabBorder" Property="Background" Value="{DynamicResource Hover}"/>
+                <Setter Property="FontWeight" Value="SemiBold"/>
+              </Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+  </Window.Resources>
+  <DockPanel Margin="22">
+    <DockPanel DockPanel.Dock="Top" Margin="0,0,0,16" LastChildFill="True">
+      <TextBlock x:Name="VersionText" DockPanel.Dock="Right" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+      <TextBlock Text="{DynamicResource Settings}" FontWeight="SemiBold" FontSize="25"/>
+    </DockPanel>
+
+    <DockPanel DockPanel.Dock="Bottom" Margin="0,16,0,0">
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Bottom">
+        <Button Style="{StaticResource Control}" Content="{DynamicResource Cancel}" IsCancel="True" Margin="0,0,8,0"/>
+        <Button Style="{StaticResource Primary}" Content="{DynamicResource Save}" IsDefault="True" Click="SaveClick"/>
+      </StackPanel>
+      <TextBlock x:Name="ErrorText" Foreground="{DynamicResource Error}" TextWrapping="Wrap" Margin="0,0,12,0"
+                 VerticalAlignment="Center" AutomationProperties.LiveSetting="Assertive"/>
+    </DockPanel>
+
+    <TabControl Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Stroke}">
+      <TabItem Header="{DynamicResource RecordingTab}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource SpeechLanguage}" Target="{Binding ElementName=LanguageBox}"/>
+            <ComboBox x:Name="LanguageBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Microphone}" Target="{Binding ElementName=MicrophoneBox}"/>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Click="RefreshMics"
+                      Margin="7,4,0,12" Content="{DynamicResource Refresh}"/>
+              <ComboBox x:Name="MicrophoneBox" DisplayMemberPath="Name" SelectedValuePath="Id"/>
+            </DockPanel>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource RecordingLimit}" Target="{Binding ElementName=LimitBox}"/>
+            <TextBox x:Name="LimitBox" Width="85" HorizontalAlignment="Left"/>
+            <CheckBox x:Name="PolishBox" Content="{DynamicResource PolishOption}"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Target}" Target="{Binding ElementName=TargetBox}"/>
+            <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            <Button Style="{StaticResource Control}" Content="{DynamicResource ModelSetup}" HorizontalAlignment="Left" Click="PrepareClick"/>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource ModelHint}" Margin="0,6,0,16"/>
+            <CheckBox x:Name="CloudBox" Content="{DynamicResource CloudOption}"/>
+            <CheckBox x:Name="ConsentBox">
+              <TextBlock Text="{DynamicResource CloudConsent}" TextWrapping="Wrap"/>
+            </CheckBox>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource KeyLabel}" Target="{Binding ElementName=KeyBox}"/>
+            <PasswordBox x:Name="KeyBox"/>
+            <TextBlock x:Name="KeyState" Style="{StaticResource Hint}" Margin="0,5,0,8"/>
+            <CheckBox x:Name="DeleteKeyBox" Content="{DynamicResource RemoveKey}"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{DynamicResource PanelTab}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <CheckBox x:Name="TopBox" Content="{DynamicResource AlwaysOnTop}"/>
+            <CheckBox x:Name="LoginBox" Content="{DynamicResource LaunchAtLogin}"/>
+            <CheckBox x:Name="SoundsBox" Content="{DynamicResource Sounds}"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Theme}" Target="{Binding ElementName=ThemeBox}"/>
+            <ComboBox x:Name="ThemeBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource UiLanguage}" Target="{Binding ElementName=UiBox}"/>
+            <ComboBox x:Name="UiBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource RecordShortcut}" Target="{Binding ElementName=RecordKeyBox}"/>
+            <TextBox x:Name="RecordKeyBox" IsReadOnly="True" PreviewKeyDown="CaptureShortcut"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource ShotShortcut}" Target="{Binding ElementName=ShotKeyBox}"/>
+            <TextBox x:Name="ShotKeyBox" IsReadOnly="True" PreviewKeyDown="CaptureShortcut"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource HistoryShortcut}" Target="{Binding ElementName=HistoryKeyBox}"/>
+            <TextBox x:Name="HistoryKeyBox" IsReadOnly="True" PreviewKeyDown="CaptureShortcut"/>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource HotkeyCaptureHint}"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{DynamicResource ContextTab}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource ScreenshotFolder}" Target="{Binding ElementName=ShotFolderBox}"/>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
+                      Click="ChooseShotFolder" Margin="7,4,0,12"/>
+              <TextBox x:Name="ShotFolderBox" IsReadOnly="True"/>
+            </DockPanel>
+            <CheckBox x:Name="CleanShotsBox" Content="{DynamicResource CleanShots}"/>
+            <CheckBox x:Name="SystemShotsBox">
+              <TextBlock Text="{DynamicResource SystemShots}" TextWrapping="Wrap"/>
+            </CheckBox>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource SystemScreenshotFolder}" Target="{Binding ElementName=SystemShotFolderBox}"/>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
+                      Click="ChooseSystemShotFolder" Margin="7,4,0,12"/>
+              <TextBox x:Name="SystemShotFolderBox" IsReadOnly="True"/>
+            </DockPanel>
+            <CheckBox x:Name="ClipboardBox">
+              <TextBlock Text="{DynamicResource CopiedOption}" TextWrapping="Wrap"/>
+            </CheckBox>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Note}" Target="{Binding ElementName=NoteBox}"/>
+            <TextBox x:Name="NoteBox" AcceptsReturn="True" Height="86" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource ShotNote}" Target="{Binding ElementName=ShotNoteBox}"/>
+            <TextBox x:Name="ShotNoteBox" AcceptsReturn="True" Height="60" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{DynamicResource Privacy}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <CheckBox x:Name="MicPermissionBox" Content="{DynamicResource MicPermission}"/>
+            <Button Style="{StaticResource Control}" Content="{DynamicResource MicSettings}" HorizontalAlignment="Left"
+                    Click="OpenMicSettingsClick" Margin="0,0,0,16"/>
+            <CheckBox x:Name="ScreenPermissionBox" Content="{DynamicResource ScreenPermission}"/>
+            <CheckBox x:Name="AutoCopyBox" Content="{DynamicResource AutoCopy}" IsThreeState="False"/>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource PrivacyHint}"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{DynamicResource AutomationTab}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <CheckBox x:Name="AutomationBox" Content="{DynamicResource EnableAutomation}"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource SendTarget}" Target="{Binding ElementName=SendBox}"/>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
+                      Click="ChooseSendTarget" Margin="7,4,0,12"/>
+              <TextBox x:Name="SendBox"/>
+            </DockPanel>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource AfterCopy}" Target="{Binding ElementName=HookBox}"/>
+            <DockPanel>
+              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
+                      Click="ChooseCopyHook" Margin="7,4,0,12"/>
+              <TextBox x:Name="HookBox"/>
+            </DockPanel>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource AutomationHint}"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+    </TabControl>
+  </DockPanel>
+</Window>

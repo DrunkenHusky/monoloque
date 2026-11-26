@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.26100.0</SupportedOSPlatformVersion>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <StartupObject>Monoloque.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Monoloque.ico</ApplicationIcon>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(PROCESSOR_ARCHITECTURE)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AI.Foundry.Local.WinML" Version="1.2.4" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.AI.Foundry.Local.Core.WinML" Version="1.2.4" GeneratePathProperty="true" />
+    <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="$(PkgMicrosoft_AI_Foundry_Local_Core_WinML)/LICENSE.txt"
+          Condition="Exists('$(PkgMicrosoft_AI_Foundry_Local_Core_WinML)/LICENSE.txt')"
+          Link="LICENSE-Foundry-Core.txt" CopyToPublishDirectory="Always" />
+    <None Include="$(PkgMicrosoft_AI_Foundry_Local_WinML)/LICENSE.txt"
+          Condition="Exists('$(PkgMicrosoft_AI_Foundry_Local_WinML)/LICENSE.txt')"
+          Link="LICENSE-Foundry-SDK.txt" CopyToPublishDirectory="Always" />
+  </ItemGroup>
+</Project>

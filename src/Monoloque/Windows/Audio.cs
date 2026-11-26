@@ -1,0 +1,242 @@
+using System.Buffers.Binary;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+namespace Monoloque.Windows;
+
+internal sealed record Microphone(string Id, string Name)
+{
+    public static Microphone[] List()
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        var result = new List<Microphone> { new("", Core.T.Get("DefaultMic")) };
+        foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
+        {
+            using (device)
+                result.Add(new(device.ID, device.FriendlyName));
+        }
+
+        return result.ToArray();
+    }
+}
+
+internal sealed class MicrophoneCapture : IDisposable
+{
+    private readonly MMDevice device;
+    private readonly WasapiCapture capture;
+    private readonly WaveFileWriter writer;
+    private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly object writeLock = new();
+    private Exception? writeFailure;
+    private float level;
+    private long lastFlush = Environment.TickCount64;
+    private bool disposed;
+
+    public float Level => Volatile.Read(ref level);
+    public Task Completion => stopped.Task;
+
+    public MicrophoneCapture(string id, string path)
+    {
+        using var enumerator = new MMDeviceEnumerator();
+        device = string.IsNullOrEmpty(id) ? enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Console) :
+            enumerator.GetDevice(id);
+        try
+        {
+            capture = new WasapiCapture(device);
+            try { writer = new WaveFileWriter(path, capture.WaveFormat); }
+            catch
+            {
+                capture.Dispose();
+                throw;
+            }
+        }
+        catch
+        {
+            device.Dispose();
+            throw;
+        }
+
+        capture.DataAvailable += DataAvailable;
+        capture.RecordingStopped += RecordingStopped;
+    }
+
+    public void Start() => capture.StartRecording();
+
+    public async Task StopAsync()
+    {
+        capture.StopRecording();
+        await stopped.Task;
+    }
+
+    private void DataAvailable(object? sender, WaveInEventArgs args)
+    {
+        lock (writeLock)
+        {
+            if (disposed || writeFailure is not null)
+                return;
+            try
+            {
+                writer.Write(args.Buffer, 0, args.BytesRecorded);
+                if (Environment.TickCount64 - lastFlush > 1000)
+                {
+                    writer.Flush();
+                    lastFlush = Environment.TickCount64;
+                }
+
+                var format = capture.WaveFormat;
+                var peak = 0f;
+                // WASAPI generally supplies IEEE float or signed 16-bit PCM in shared mode.
+                for (var offset = 0; offset + format.BlockAlign <= args.BytesRecorded; offset += format.BlockAlign)
+                {
+                    if (format.BitsPerSample == 32)
+                    {
+                        var sample = BinaryPrimitives.ReadInt32LittleEndian(args.Buffer.AsSpan(offset, 4));
+                        var value = format.Encoding == WaveFormatEncoding.IeeeFloat
+                            ? BitConverter.Int32BitsToSingle(sample) : sample / 2147483648f;
+                        peak = Math.Max(peak, Math.Abs(value));
+                    }
+                    else if (format.BitsPerSample == 16)
+                    {
+                        var sample = BinaryPrimitives.ReadInt16LittleEndian(args.Buffer.AsSpan(offset, 2));
+                        peak = Math.Max(peak, Math.Abs(sample / 32768f));
+                    }
+                    else if (format.BitsPerSample == 24)
+                    {
+                        var span = args.Buffer.AsSpan(offset, 3);
+                        var sample = span[0] << 8 | span[1] << 16 | span[2] << 24;
+                        peak = Math.Max(peak, Math.Abs(sample / 2147483648f));
+                    }
+                }
+                Volatile.Write(ref level, float.IsFinite(peak) ? Math.Min(peak, 1) : 0);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                writeFailure = error;
+                capture.StopRecording();
+            }
+        }
+    }
+
+    private void RecordingStopped(object? sender, StoppedEventArgs args)
+    {
+        lock (writeLock)
+        {
+            Exception? failure = args.Exception ?? writeFailure;
+            try { writer.Dispose(); }
+            catch (IOException error) { failure ??= error; }
+
+            if (failure is null)
+                stopped.TrySetResult();
+            else
+                stopped.TrySetException(failure);
+        }
+    }
+
+    public void Dispose()
+    {
+        // WasapiCapture joins its worker thread when it is disposed.
+        capture.Dispose();
+        lock (writeLock)
+        {
+            disposed = true;
+            writer.Dispose();
+            device.Dispose();
+        }
+    }
+}
+
+internal static class AudioFiles
+{
+    public static string[] Segment(string path, string work, CancellationToken token)
+    {
+        try
+        {
+            using var reader = new MediaFoundationReader(path);
+            return Segment(reader, work, token);
+        }
+        catch (Exception error) when ((error is System.Runtime.InteropServices.COMException or FormatException) &&
+            Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            using var reader = new WaveFileReader(path);
+            return Segment(reader, work, token);
+        }
+    }
+
+    private static string[] Segment(IWaveProvider input, string work, CancellationToken token)
+    {
+        Directory.CreateDirectory(work);
+        var format = new WaveFormat(16000, 16, 1);
+        if (input.WaveFormat.Equals(format))
+            return WriteParts(input, format, work, token);
+
+        using var resampled = new MediaFoundationResampler(input, format) { ResamplerQuality = 60 };
+        return WriteParts(resampled, format, work, token);
+    }
+
+    private static string[] WriteParts(IWaveProvider audio, WaveFormat format, string work, CancellationToken token)
+    {
+        var result = new List<string>();
+        var buffer = new byte[28 * format.AverageBytesPerSecond];
+        var used = 0;
+
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var read = audio.Read(buffer, used, buffer.Length - used);
+            used += read;
+            if (read != 0 && used < buffer.Length)
+                continue;
+            if (used == 0)
+                break;
+
+            var end = read == 0 ? used : QuietBoundary(buffer, format);
+            if (HasSound(buffer.AsSpan(0, end)))
+            {
+                var file = Path.Combine(work, $"audio-{result.Count:D5}.wav");
+                using var writer = new WaveFileWriter(file, format);
+                writer.Write(buffer, 0, end);
+                result.Add(file);
+            }
+
+            if (read == 0)
+                break;
+
+            used -= end;
+            Buffer.BlockCopy(buffer, end, buffer, 0, used);
+        }
+
+        return result.ToArray();
+    }
+
+    private static bool HasSound(ReadOnlySpan<byte> samples)
+    {
+        for (var offset = 0; offset + 1 < samples.Length; offset += 2)
+        {
+            var value = BinaryPrimitives.ReadInt16LittleEndian(samples[offset..]);
+            if (value is < -90 or > 90)
+                return true;
+        }
+        return false;
+    }
+
+    private static int QuietBoundary(byte[] buffer, WaveFormat format)
+    {
+        var step = format.AverageBytesPerSecond / 20;
+        var bestEnergy = long.MaxValue;
+        var boundary = buffer.Length;
+        for (var pos = buffer.Length - step; pos >= buffer.Length - 3 * format.AverageBytesPerSecond; pos -= step)
+        {
+            long energy = 0;
+            for (var sample = pos; sample < pos + step; sample += 2)
+            {
+                var value = BinaryPrimitives.ReadInt16LittleEndian(buffer.AsSpan(sample, 2));
+                energy += Math.Abs((int)value);
+            }
+            if (energy >= bestEnergy)
+                continue;
+            bestEnergy = energy;
+            boundary = pos + step / 2;
+        }
+        return boundary;
+    }
+}
