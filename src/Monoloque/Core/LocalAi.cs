@@ -174,7 +174,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 if (!await model.IsCachedAsync(token))
                 {
                     if (cachedOnly)
-                        continue;
+                        throw new InvalidOperationException("The preferred variant is not cached.");
                     await model.DownloadAsync(percent => progress(T.Format("ProgressDownload", Label(model), percent)), token);
                 }
 

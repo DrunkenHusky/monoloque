@@ -64,7 +64,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.semver }}
         run: |
           $project = 'src/Monoloque/Monoloque.csproj'
-          dotnet restore $project --locked-mode -r "win-$env:ARCH" -p:SelfContained=true
+          dotnet restore $project --locked-mode "-p:RuntimeIdentifier=win-$env:ARCH" -p:SelfContained=true
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish $project --no-restore -c Release -r "win-$env:ARCH" --self-contained true `
             -p:ContinuousIntegrationBuild=true "-p:Version=$env:VERSION" -o artifacts/app

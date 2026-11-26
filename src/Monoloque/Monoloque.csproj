@@ -18,7 +18,6 @@
     <PackageReference Include="Microsoft.AI.Foundry.Local.WinML" Version="1.2.4" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.AI.Foundry.Local.Core.WinML" Version="1.2.4" GeneratePathProperty="true" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
   <ItemGroup>
     <None Include="$(PkgMicrosoft_AI_Foundry_Local_Core_WinML)/LICENSE.txt"
