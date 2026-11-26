@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      test_models:
+        description: Run real local speech and translation on the x64 Windows runner
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -102,6 +107,21 @@ jobs:
           $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--smoke-test', """$report""") -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
           if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows smoke test failed ($($app.ExitCode))" }
+
+      - name: Verify real local transcription and translation
+        if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
+        shell: pwsh
+        run: |
+          $sample = Join-Path $env:RUNNER_TEMP 'sample.wav'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/ggml-org/whisper.cpp/79b11911d9d38c4be2fc7dc8b4efeff3324c090f/samples/jfk.wav' -OutFile $sample
+          if ((Get-FileHash $sample -Algorithm SHA256).Hash.ToLowerInvariant() -ne '59dfb9a4acb36fe2a2affc14bacbee2920ff435cb13cc314a08c13f66ba7860e') {
+            throw 'Voice sample checksum mismatch'
+          }
+          $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $report = Join-Path $env:RUNNER_TEMP 'monoloque-models.txt'
+          $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--model-test', """$report""", """$sample""") -Wait -PassThru
+          if (Test-Path $report) { Get-Content $report }
+          if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows model test failed ($($app.ExitCode))" }
 
       - name: Render UI previews from the installed application
         if: matrix.arch == 'x64'

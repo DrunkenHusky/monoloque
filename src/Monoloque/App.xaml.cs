@@ -15,6 +15,8 @@ internal static class Program
         app.InitializeComponent();
         if (args is ["--smoke-test", var report])
             return SmokeTest.Run(report);
+        if (args is ["--model-test", var modelReport, var sample])
+            return SmokeTest.RunModels(modelReport, sample);
         if (args is ["--capture-previews", var previews])
             return AppPreviews.Export(previews);
 

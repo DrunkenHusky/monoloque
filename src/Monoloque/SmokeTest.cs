@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using Monoloque.Core;
@@ -15,10 +16,18 @@ internal static class SmokeTest
         try
         {
             var panel = new Panel(root, forTests: true);
-            panel.Measure(new Size(432, 420));
-            var settings = new SettingsWindow(new Preferences(), false, (_, _) => { });
-            settings.Measure(new Size(680, 660));
-            Check(panel.DesiredSize.Width > 0 && settings.DesiredSize.Height > 0, "WPF layout");
+            var defaults = new Preferences();
+            var settings = new SettingsWindow(defaults, false, (_, _) => { });
+            panel.Show();
+            settings.Show();
+            panel.UpdateLayout();
+            settings.UpdateLayout();
+            Check(((FrameworkElement)panel.Content).ActualWidth >= 400 &&
+                ((FrameworkElement)settings.Content).ActualHeight >= 400, "WPF layout on an initialized desktop window");
+            settings.Close();
+            panel.Hide();
+            Check(!defaults.AllowMicrophone && !defaults.AllowScreenshots && !defaults.IncludeClipboard &&
+                defaults.AutoCopy == "ask" && !defaults.UseCloud && defaults.AlwaysOnTop, "Initial privacy permissions");
 
             var secret = new KeyStore(root);
             secret.Save("test-only-key");
@@ -59,9 +68,12 @@ internal static class SmokeTest
             Check(TextProcessing.RemoveHesitations("Schreib „ähh“ um zehn.", "de") == "Schreib „ähh“ um zehn.", "Quoted terms and German prepositions");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
+            VerifyHotkeys();
+            Task.Run(VerifyAutomationAsync).GetAwaiter().GetResult();
+
             var runtime = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "Microsoft.AI.Foundry.Local.Core.dll"));
             NativeLibrary.Free(runtime);
-            File.WriteAllText(report, "PASS WPF, audio splitting, retries, DPAPI, filler removal, RTL, local AI runtime");
+            File.WriteAllText(report, "PASS WPF, audio splitting, retries, DPAPI, filler removal, RTL, global hotkeys, local automation, local AI runtime");
             return 0;
         }
         catch (Exception error)
@@ -70,6 +82,89 @@ internal static class SmokeTest
             return 1;
         }
         finally { DraftStore.TryDeleteWork(root); }
+    }
+
+    internal static int RunModels(string report, string sample)
+    {
+        var root = Directory.CreateTempSubdirectory("Monoloque-model-test-");
+        try
+        {
+            using var local = new LocalAi(root.FullName);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(18));
+            var clock = Stopwatch.StartNew();
+            var previous = "";
+            void Progress(string message)
+            {
+                if (message == previous || (message.StartsWith("Downloading") && !message.EndsWith("0%")))
+                    return;
+                previous = message;
+                File.AppendAllLines(report, [$"{clock.Elapsed:g}  {message}"]);
+            }
+            T.Apply("en");
+            var result = local.TranscribeAsync([sample], "en", Progress, timeout.Token).GetAwaiter().GetResult();
+            Check(result.Text.Contains("country", StringComparison.OrdinalIgnoreCase), "Real audio transcription");
+            var translation = local.TransformAsync("Good morning. The meeting starts soon.", "German", Progress, timeout.Token)
+                .GetAwaiter().GetResult();
+            Check(translation.Text.Contains("Morgen", StringComparison.OrdinalIgnoreCase), "Real translation");
+            File.AppendAllLines(report, [$"PASS {result.Engine}, {translation.Engine} in {clock.Elapsed:g} including setup"]);
+            return 0;
+        }
+        catch (Exception error)
+        {
+            File.AppendAllLines(report, [error.ToString()]);
+            return 1;
+        }
+        finally { DraftStore.TryDeleteWork(root.FullName); }
+    }
+
+    private static void VerifyHotkeys()
+    {
+        var first = new System.Windows.Forms.NativeWindow();
+        var second = new System.Windows.Forms.NativeWindow();
+        try
+        {
+            first.CreateHandle(new System.Windows.Forms.CreateParams());
+            second.CreateHandle(new System.Windows.Forms.CreateParams());
+            using var keys = new Hotkeys(first.Handle);
+            using var competing = new Hotkeys(second.Handle);
+            keys.Update("Ctrl+Alt+Shift+F21", "Ctrl+Alt+Shift+F22", "Ctrl+Alt+Shift+F23");
+            try
+            {
+                keys.Update("Ctrl+Alt+Shift+F22", "", "Ctrl+Alt+Shift+F22");
+                throw new InvalidOperationException("Duplicate hotkey was accepted");
+            }
+            catch (FormatException) { }
+            try
+            {
+                competing.Update("Ctrl+Alt+Shift+F21", "", "");
+                throw new InvalidOperationException("An occupied global hotkey was accepted");
+            }
+            catch (System.ComponentModel.Win32Exception) { }
+            keys.Update("", "", "");
+            competing.Update("Ctrl+Alt+Shift+F21", "", "");
+        }
+        finally
+        {
+            second.DestroyHandle();
+            first.DestroyHandle();
+        }
+    }
+
+    private static async Task VerifyAutomationAsync()
+    {
+        using var stop = new CancellationTokenSource();
+        var server = Automation.ServeAsync(command => Task.FromResult(new AutomationReply(command == "start", command)), stop.Token);
+        try
+        {
+            var reply = await Automation.RequestAsync("start").ConfigureAwait(false);
+            Check(reply is { Ok: true, Message: "start" }, "Current-user command pipe");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            try { await server.ConfigureAwait(false); }
+            catch (OperationCanceledException) { }
+        }
     }
 
     private static void Check(bool passed, string test)

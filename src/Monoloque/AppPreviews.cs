@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Monoloque.Core;
 
 namespace Monoloque;
@@ -44,9 +45,15 @@ internal static class AppPreviews
 
     private static void Render(Window window, double width, double maxHeight, string path)
     {
+        if (!window.IsVisible)
+            window.Show();
+        window.Dispatcher.Invoke(() => { }, DispatcherPriority.Render);
+        window.UpdateLayout();
         var content = (FrameworkElement)window.Content;
         content.Measure(new Size(width, maxHeight));
         var height = double.IsPositiveInfinity(maxHeight) ? Math.Ceiling(content.DesiredSize.Height) : maxHeight;
+        if (height < 100)
+            throw new InvalidOperationException("Preview window did not render.");
         content.Arrange(new Rect(0, 0, width, height));
         content.UpdateLayout();
 
