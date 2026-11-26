@@ -10,7 +10,7 @@
 
 ## Loslegen
 
-1. Lade den passenden Installer herunter. **x64** ist für Intel- und AMD-PCs, **ARM64** für Windows-PCs mit ARM-Prozessor. Monoloque benötigt Windows 11 ab Version 24H2.
+1. Lade den passenden Installer herunter. **x64** ist für Intel- und AMD-PCs, **ARM64** für Windows-PCs mit ARM-Prozessor. Monoloque benötigt Windows 11 ab Version 24H2. Die Installer sind unsigniert. Die zugehörigen SHA-256-Prüfsummen stehen beim Release.
 2. Öffne Monoloque und gehe für die Einrichtung zu **Einstellungen → Aufnahme → Lokale Modelle vorbereiten**. Für Modelle und passende Ausführungskomponenten steht dort der Downloadfortschritt. Diktieren, Glätten und Übersetzen laufen danach lokal.
 3. Drücke **Strg+Alt+Leertaste**, erteile die Freigaben und sprich. Beim erneuten Drücken beginnt die Transkription. Das Ergebnis bleibt im Panel und kann auf Wunsch automatisch in die Zwischenablage.
 
@@ -23,6 +23,21 @@
 | **Esc** | Aktuelle Aufnahme verwerfen, laufende Verarbeitung abbrechen oder Panel ausblenden |
 
 Alle drei globalen Kürzel sind unter **Einstellungen → Panel** änderbar. Drücke im Eingabefeld die gewünschte Kombination, oder leere das Feld mit **Entf**. Zum Verschieben ziehst du die Titelleiste. **Im Vordergrund** ist standardmäßig aktiv und lässt sich abschalten. Ein Doppelklick auf die Titelleiste minimiert das Panel in den Infobereich, solange keine Aufnahme läuft. Windows-Start, Eingangsgerät, Töne, Aufnahmelimit und Farbschema lassen sich einstellen.
+
+## Monoloque im Einsatz
+
+<p>
+  <img src="docs/images/aufnahme-motiv.webp" width="49%" alt="Der Aufnahmepegel ist sichtbar. Ein Screenshot und ein kopierter Link sind ans Diktat angehängt."/>
+  <img src="docs/images/verlauf-motiv.webp" width="49%" alt="Der Zwischenablageverlauf lässt sich mit Strg+Alt+V öffnen."/>
+</p>
+
+Die Aufnahmen zeigen die Windows-App mit Beispieldaten.
+
+| Aufnahme | Verarbeitung | Fertiges Diktat |
+| --- | --- | --- |
+| [![Live-Pegel und Aufnahmedauer](docs/images/aufnahme.png)](docs/images/aufnahme.png) | [![Fortschrittsanzeige beim Glätten](docs/images/verarbeitung.png)](docs/images/verarbeitung.png) | [![Fertiges Diktat mit Kopierfunktion](docs/images/diktat.png)](docs/images/diktat.png) |
+
+[Zwischenablageverlauf ansehen](docs/images/verlauf.png)
 
 ## Was Monoloque kann
 
@@ -64,4 +79,4 @@ dotnet build Monoloque.sln --no-restore -c Release
 dotnet publish src/Monoloque/Monoloque.csproj -c Release -r win-x64 --self-contained true
 ```
 
-Versionsänderungen stehen in [CHANGELOG.md](CHANGELOG.md).
+Im Workflow lässt sich zusätzlich ein Test mit einer echten Sprachdatei und lokaler Übersetzung starten. Er läuft bei Release-Tags automatisch. Versionsänderungen stehen in [CHANGELOG.md](CHANGELOG.md).
