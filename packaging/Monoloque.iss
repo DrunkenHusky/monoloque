@@ -112,8 +112,9 @@ begin
   Netsh := AddBackslash(SystemDir) + 'netsh.exe';
   Params := 'advfirewall firewall ' + Operation + ' rule name="' + RuleName +
     '" program="' + AppPath + '" dir=out';
-  if Operation = 'add' then
-    Params := Params + ' action=block enable=yes profile=any protocol=any';
+  if Operation = 'set' then Params := Params + ' new';
+  if Operation <> 'delete' then
+    Params := Params + ' action=block enable=yes profile=any protocol=any localip=any remoteip=any interfacetype=any';
   if IsAdmin then
     Result := Exec(Netsh, Params, SystemDir, SW_HIDE, ewWaitUntilTerminated, Code)
   else
@@ -129,6 +130,11 @@ var
 begin
   Result := '';
   if HasRule(True) then Exit;
+  if HasRule(False) then begin
+    if ConfigureRule('set') and HasRule(True) then Exit;
+    Result := CustomMessage('FirewallError');
+    Exit;
+  end;
   Existed := FileExists(AppPath);
   if ConfigureRule('add') then begin
     RemoveRuleOnFailure := not Existed;

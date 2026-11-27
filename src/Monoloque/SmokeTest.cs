@@ -33,6 +33,18 @@ internal static class SmokeTest
             Check(!defaults.AllowMicrophone && !defaults.AllowScreenshots && !defaults.IncludeClipboard &&
                 defaults.AutoCopy == "ask" && defaults.AlwaysOnTop, "Initial privacy permissions");
 
+            var leasePath = Path.Combine(root, "profile.lock");
+            using (Core.LocalPath.LockFile(leasePath))
+            {
+                try
+                {
+                    using var competing = Core.LocalPath.LockFile(leasePath);
+                    throw new InvalidOperationException("Concurrent sessions acquired the same data store");
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+            using (Core.LocalPath.LockFile(leasePath)) { }
             var store = new DraftStore(root);
             var legacyKey = Path.Combine(root, "openai-key");
             File.WriteAllText(legacyKey, "obsolete");

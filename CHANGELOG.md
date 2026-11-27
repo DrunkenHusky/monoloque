@@ -1,6 +1,6 @@
 # Änderungen
 
-## 0.1.1
+## 0.2.0
 
 - Diktieren, Glätten und Übersetzen laufen ausschließlich lokal. Modellinstallationen erfolgen über ein separates Hilfsprogramm. Der Installer richtet die Netzwerksperre für den Diktierprozess ein.
 - Schlüssel des früheren Onlinediensts werden beim Upgrade aus dem lokalen Profil entfernt. Neue Mikrofonaufnahmen, Entwürfe und Einstellungen sind im Windows-Benutzerprofil verschlüsselt.

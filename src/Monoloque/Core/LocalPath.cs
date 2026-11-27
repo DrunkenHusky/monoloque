@@ -44,6 +44,13 @@ internal static class LocalPath
             ArgumentException or NotSupportedException or System.Security.SecurityException) { return false; }
     }
 
+    public static FileStream LockFile(string path)
+    {
+        if (!IsLocal(path))
+            throw new IOException(T.Get("LocalDataRequired"));
+        return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+    }
+
     private static bool InvalidComponent(string name)
     {
         if (name.EndsWith('.') || name.EndsWith(' ') || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)

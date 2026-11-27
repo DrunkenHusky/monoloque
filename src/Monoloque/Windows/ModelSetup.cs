@@ -24,14 +24,11 @@ internal static class ModelSetup
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
         if (!LocalPath.IsLocal(Path.Combine(root, "ai")))
             return 1;
-        // A named semaphore may be released by a different thread after an await.
-        using var setup = new Semaphore(1, 1, @"Local\Monoloque-ModelSetup");
-        if (!setup.WaitOne(0))
-            return 1;
         try
         {
             Console.OutputEncoding = new UTF8Encoding(false);
             Directory.CreateDirectory(root);
+            using var lease = LocalPath.LockFile(Path.Combine(root, "model-setup.lock"));
             using var local = new LocalAi(root);
             var outputLock = new object();
             var lastUpdate = Stopwatch.StartNew();
@@ -56,7 +53,6 @@ internal static class ModelSetup
         {
             return 1;
         }
-        finally { setup.Release(); }
     }
 
     private static string SafeLine(string value) =>

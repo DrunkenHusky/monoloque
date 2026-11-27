@@ -49,12 +49,14 @@ Die Aufnahmen zeigen die Windows-App mit Beispieldaten.
 
 ## Lokale Modelle und Freigaben
 
-**Whisper Small** erkennt Sprache. **Qwen2.5-1.5B-Instruct** glättet und übersetzt. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
+**Whisper Small** erkennt Sprache. **Qwen2.5-1.5B-Instruct** glättet und übersetzt. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Die Einrichtung hält für jede verfügbare Geräteklasse eine Variante als lokale Reserve bereit. Das benötigt zusätzlichen Speicherplatz. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
 
 - Monoloque fragt vor der Nutzung des Mikrofons, der Bildschirmaufnahme und dem automatischen Kopieren nach. Das Lesen kopierter Inhalte ist getrennt und optional. In den Einstellungen kannst du die Freigaben ändern. Die Windows-Einstellung **Desktop-Apps den Zugriff auf das Mikrofon erlauben** muss aktiv sein. [Windows-Mikrofonberechtigungen](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows)
 - **Netzwerk.** Die Windows-Firewall sperrt ausgehende Verbindungen für den Diktierprozess. Monoloque prüft die Sperre vor der Inferenz. Für die Ersteinrichtung hat das Hilfsprogramm `Monoloque.ModelSetup.exe` Netzwerkzugriff. Es erhält ausschließlich den Auftrag zur Modellvorbereitung. Mikrofonaufnahmen, Transkripte, Notizen und Bilder werden in der App verarbeitet. Auf verwalteten PCs müssen die Firewallprofile aktiv sein und die Geräterichtlinie die anwendungsspezifische Sperre zulassen.
 - **Lokaler Speicher.** Fertige Texte und übernommene Zwischenablageinhalte bleiben im Arbeitsspeicher der Sitzung. Unfertige Mikrofonaufnahmen, Einstellungen und Wiederherstellungsdaten liegen geschützt im lokalen Windows-Profil. Für Whisper entsteht jeweils ein kurzer unverschlüsselter WAV-Abschnitt. Monoloque räumt ihn nach der Verarbeitung und verbliebene Arbeitsdateien beim nächsten Start auf. Eigene Screenshots sind PNG-Dateien und werden bei aktivierter Bereinigung nach sieben Tagen aus dem konfigurierten Ordner entfernt.
 - **Bewusste Weitergabe.** Du entscheidest über Kopieren und JSON-Export. Monoloque kennzeichnet eigene Kopien für den Ausschluss vom Windows-Zwischenablageverlauf und der Cloud-Synchronisation. Andere Programme in deiner Windows-Sitzung können Inhalte der Systemzwischenablage lesen. In einer Remotedesktop-Sitzung sperrt Monoloque seinen Zwischenablagezugriff, da Windows Inhalte an den verbundenen Rechner weiterleiten kann. Mit deaktiviertem automatischem Kopieren bleibt das Ergebnis im Panel, bis du es selbst kopierst oder exportierst.
+
+Die Modelldateien und der private Datenspeicher liegen unter `%LOCALAPPDATA%\Monoloque`. Wenn du nach einer Deinstallation alle lokalen Daten entfernen möchtest, kannst du diesen Ordner und die von dir gewählten Screenshot- und Exportdateien löschen.
 
 ## Power Automate und Skripte
 
@@ -66,12 +68,13 @@ Bei aktivierter Schnittstelle können Prozesse desselben Windows-Benutzers in de
 $app = "$env:LOCALAPPDATA\Programs\Monoloque\Monoloque.exe"
 Start-Process $app -ArgumentList '--action stop' -Wait
 # Wenn das Diktat fertig ist
-Start-Process $app -ArgumentList '--action send --output "C:\Temp\diktat.json"' -Wait
+$ziel = Join-Path $env:LOCALAPPDATA 'Monoloque\diktat.json'
+Start-Process $app -ArgumentList "--action send --output `"$ziel`"" -Wait
 ```
 
 ## Builds und Versionen
 
-Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Auf dem x64-Windows-Runner installiert und prüft er die App. Ein Tag wie `v0.1.1`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
+Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Auf dem x64-Windows-Runner installiert und prüft er die App. Ein Tag wie `v0.2.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
 
 ```powershell
 dotnet restore Monoloque.sln --locked-mode

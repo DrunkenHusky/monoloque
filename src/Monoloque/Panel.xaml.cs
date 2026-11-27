@@ -44,6 +44,10 @@ public partial class Panel : Window
     private string ScreenshotFolder => preferences.ScreenshotFolder.Length > 0 ? preferences.ScreenshotFolder :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque", "Screenshots");
     private Task? warmSpeech;
+    private string? lastCleanupFolder;
+    private DateTime nextScreenshotCleanup;
+    private CancellationTokenSource? cleanupCancellation;
+    private Task screenshotCleanup = Task.CompletedTask;
     private int historyIndex;
     private bool skipTranslation;
     private bool skipContext;
@@ -101,7 +105,7 @@ public partial class Panel : Window
                 phase = Phase.Failed;
                 detail = T.Get("Recovery");
             }
-            CleanScreenshots();
+            Dispatcher.InvokeAsync(CleanScreenshots, DispatcherPriority.Background);
         }
         Render();
     }
@@ -487,6 +491,9 @@ public partial class Panel : Window
         {
             await RunWorkAsync(async (progress, token) =>
             {
+                if (warmSpeech is not null)
+                    await warmSpeech.WaitAsync(token);
+                await Task.Run(() => local.ReleaseForSetupAsync(token), token);
                 var label = await ModelSetup.PrepareAsync(progress, token);
                 detail = T.Format("Prepared", label);
             });
@@ -794,36 +801,63 @@ public partial class Panel : Window
     {
         foreach (var item in items)
         {
+            if (pending.CopiedItems.Count >= 30)
+                break;
             var text = item.Trim();
             if (text.Length is > 0 and <= 8192 && !pending.CopiedItems.Contains(text))
                 pending.CopiedItems.Add(text);
-            if (pending.CopiedItems.Count >= 30)
-                break;
         }
     }
 
     private void CleanScreenshots()
     {
-        if (!preferences.CleanScreenshots)
+        var folder = ScreenshotFolder;
+        if (!preferences.CleanScreenshots || closing)
+        {
+            cleanupCancellation?.Cancel();
+            lastCleanupFolder = null;
+            return;
+        }
+        if (string.Equals(folder, lastCleanupFolder, StringComparison.OrdinalIgnoreCase) &&
+            DateTime.UtcNow < nextScreenshotCleanup)
             return;
 
-        var folder = ScreenshotFolder;
-        try
+        cleanupCancellation?.Cancel();
+        var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        cleanupCancellation = cancellation;
+        lastCleanupFolder = folder;
+        nextScreenshotCleanup = DateTime.UtcNow.AddDays(1);
+        var keep = (draft?.Screenshots ?? []).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        screenshotCleanup = CleanAsync();
+
+        async Task CleanAsync()
         {
-            if (LocalPath.IsLocal(folder) && Directory.Exists(folder))
+            try
             {
-                var cutoff = DateTime.UtcNow.AddDays(-7);
-                foreach (var file in Directory.EnumerateFiles(folder, "Monoloque-*.png"))
+                await Task.Run(() =>
                 {
-                    if (DraftStore.IsMonoloqueScreenshot(file) && LocalPath.IsLocal(file) &&
-                        draft?.Screenshots.Contains(file, StringComparer.OrdinalIgnoreCase) != true &&
-                        File.GetLastWriteTimeUtc(file) < cutoff)
-                        DraftStore.TryDelete(file);
-                }
+                    if (!LocalPath.IsLocal(folder) || !Directory.Exists(folder))
+                        return;
+                    var cutoff = DateTime.UtcNow.AddDays(-7);
+                    foreach (var file in Directory.EnumerateFiles(folder, "Monoloque-*.png"))
+                    {
+                        if (cancellation.IsCancellationRequested)
+                            return;
+                        if (!keep.Contains(file) && DraftStore.IsMonoloqueScreenshot(file) &&
+                            LocalPath.IsLocal(file) && File.GetLastWriteTimeUtc(file) < cutoff)
+                            DraftStore.TryDelete(file);
+                    }
+                });
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            finally
+            {
+                if (cleanupCancellation == cancellation)
+                    cleanupCancellation = null;
+                cancellation.Dispose();
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
     }
 
     private void ToggleClipboard(object sender, RoutedEventArgs e)
@@ -1127,6 +1161,8 @@ public partial class Panel : Window
         }
 
         preferences = value;
+        if (previous.CleanScreenshots != value.CleanScreenshots || previous.ScreenshotFolder != value.ScreenshotFolder)
+            CleanScreenshots();
         Topmost = value.AlwaysOnTop;
         if (previous.UiLanguage != value.UiLanguage)
         {
@@ -1164,6 +1200,7 @@ public partial class Panel : Window
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
         await WaitForAttachmentsAsync();
+        await screenshotCleanup;
         if (work is not null)
         {
             try { await work; }

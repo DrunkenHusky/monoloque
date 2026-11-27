@@ -61,13 +61,29 @@ internal static class Program
             }
             return 1;
         }
-        Directory.CreateDirectory(root);
-        var panel = new Panel(root);
-        app.MainWindow = panel;
-        panel.StartServices();
-        if (!background)
-            panel.ShowPanel();
-        return app.Run();
+        try
+        {
+            Directory.CreateDirectory(root);
+            // The named mutex and command pipe are per desktop session. Recovery data is
+            // per user, including when the same account signs in through Remote Desktop.
+            using var profile = Core.LocalPath.LockFile(Path.Combine(root, "profile.lock"));
+            var panel = new Panel(root);
+            app.MainWindow = panel;
+            panel.StartServices();
+            if (!background)
+                panel.ShowPanel();
+            return app.Run();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+            System.Security.Cryptography.CryptographicException)
+        {
+            if (!background)
+            {
+                Core.T.Apply("system");
+                MessageBox.Show(Core.T.Get("ProfileUnavailable"), "Monoloque", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return 1;
+        }
     }
 
     private static int Forward(string action, string? output)

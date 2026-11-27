@@ -63,6 +63,7 @@ internal static class T
         ["PolishFailed"] = ("Glätten fehlgeschlagen. Rohtext übernommen.", "Polishing failed. Kept the raw transcript."),
         ["TranslationFailed"] = ("Übersetzung fehlgeschlagen. Originalsprache übernommen.", "Translation failed. Kept the original language."),
         ["InvalidMedia"] = ("Audio nicht lesbar. Prüfe Datei und Windows-Mediencodecs.", "Could not read the audio. Check the file and Windows media codecs."),
+        ["ProfileUnavailable"] = ("Der lokale Datenspeicher ist nicht zugänglich. Schließe Monoloque in anderen Windows-Sitzungen dieses Kontos und prüfe die Zugriffsrechte im AppData-Ordner.", "The local data store is unavailable. Close Monoloque in other Windows sessions of this account and check permissions for the AppData folder."),
         ["LocalDataRequired"] = ("Monoloque benötigt einen lokalen, unsynchronisierten AppData-Ordner für dieses Windows-Konto.", "Monoloque requires a local, unsynced AppData folder for this Windows account."),
         ["LocalMediaOnly"] = ("Wähle eine unterstützte Audio- oder Videodatei auf einem lokalen Laufwerk außerhalb synchronisierter Ordner.", "Choose a supported audio or video file on a local drive outside synced folders."),
         ["OpenAudio"] = ("Audio- oder Videodatei öffnen", "Open audio or video file"),

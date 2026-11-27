@@ -110,12 +110,11 @@ jobs:
             throw 'Installer did not create the expected outbound firewall rule'
           }
           Disable-NetFirewallRule -DisplayName "Monoloque Offline ($binary)"
-          try {
-            $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
-            if ($test.ExitCode -ne 1) { throw 'App failed to reject missing outbound protection' }
-          } finally {
-            Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" | Enable-NetFirewallRule
-          }
+          $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
+          if ($test.ExitCode -ne 1) { throw 'App failed to reject missing outbound protection' }
+          $repair = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
+          $rules = @(Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -PolicyStore ActiveStore)
+          if ($repair.ExitCode -or $rules.Count -ne 1) { throw 'Installer failed to repair the original application rule' }
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode) { throw 'App failed to recognize its installed firewall rule' }
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-smoke.txt'

@@ -1,4 +1,4 @@
-Monoloque 0.1.1 für Windows 11 ab 24H2
+Monoloque 0.2.0 für Windows 11 ab 24H2
 
 - Lade den x64-Installer für Intel- und AMD-PCs oder den ARM64-Installer für Windows auf ARM herunter. Beide Installer sind unsigniert und haben eine eigene SHA-256-Prüfsumme.
 - Der Installer benötigt eine Windows-Administratorfreigabe für die Firewallregel des Diktierprozesses. Den Modelldownload startest du in **Einstellungen → Aufnahme → Lokale Modelle vorbereiten**.

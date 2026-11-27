@@ -76,9 +76,27 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         return preferred ?? throw new InvalidOperationException(T.Format("LocalModelUnavailable", alias), failure);
     }
 
+    public async Task ReleaseForSetupAsync(CancellationToken token)
+    {
+        // Let the setup process probe the preferred accelerator without competing
+        // with a loaded fallback. The next dictation re-evaluates the prepared cache.
+        await modelGate.WaitAsync(token);
+        try
+        {
+            foreach (var alias in loaded.Keys.ToArray())
+            {
+                token.ThrowIfCancellationRequested();
+                await loaded[alias].UnloadAsync(token);
+                loaded.Remove(alias);
+            }
+            failedVariants.Clear();
+        }
+        finally { modelGate.Release(); }
+    }
+
     public async Task WarmSpeechAsync(CancellationToken token)
     {
-        if (!File.Exists(SpeechPrepared))
+        if (!LocalPath.IsLocal(SpeechPrepared) || !File.Exists(SpeechPrepared))
             return;
         try
         {
@@ -184,7 +202,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         {
             if (loaded.TryGetValue(alias, out var existing))
                 return existing;
-            if (!Directory.Exists(Path.Combine(dataFolder, "ai")))
+            var cacheRoot = Path.Combine(dataFolder, "ai");
+            if (!LocalPath.IsLocal(cacheRoot) || !Directory.Exists(cacheRoot))
                 throw new InvalidOperationException(T.Format("LocalModelUnavailable", alias));
 
             var manager = await InitializeAsync(provisioning: false, token);
@@ -216,6 +235,11 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     {
         if (!FoundryLocalManager.IsInitialized)
         {
+            var appData = Path.Combine(dataFolder, "ai");
+            var logs = Path.Combine(dataFolder, provisioning ? "setup-logs" : "inference-logs");
+            if (!LocalPath.IsLocal(Path.Combine(appData, "cache", "models")) || !LocalPath.IsLocal(logs) ||
+                !LocalPath.IsLocal(SpeechPrepared))
+                throw new IOException(T.Get("LocalDataRequired"));
             Environment.SetEnvironmentVariable("ORT_DISABLE_TELEMETRY", "1");
             Environment.SetEnvironmentVariable("ORT_TELEMETRY_DISABLED", "1");
             Environment.SetEnvironmentVariable("AZURE_TELEMETRY_DISABLE", "true");
@@ -230,8 +254,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             await FoundryLocalManager.CreateAsync(new Configuration
             {
                 AppName = "Monoloque",
-                AppDataDir = Path.Combine(dataFolder, "ai"),
-                LogsDir = Path.Combine(dataFolder, provisioning ? "setup-logs" : "inference-logs"),
+                AppDataDir = appData,
+                LogsDir = logs,
                 LogLevel = LogLevel.Fatal,
                 AdditionalSettings = settings
             }, NullLogger.Instance, token);
