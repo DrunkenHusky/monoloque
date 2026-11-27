@@ -159,8 +159,9 @@ jobs:
             -RedirectStandardOutput $prepareReport -Wait -PassThru
           if (Test-Path $prepareReport) { Get-Content $prepareReport }
           if ($prepare.ExitCode) { throw "Model provisioning failed ($($prepare.ExitCode))" }
+          $question = (Resolve-Path ".github/fixtures/diktatfrage.wav").Path
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-models.txt'
-          $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"") -Wait -PassThru
+          $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"", "`"$question`"") -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
           if ($test.ExitCode -or !(Test-Path $report)) { throw "Offline model test failed ($($test.ExitCode))" }
 
@@ -173,20 +174,15 @@ jobs:
           if ($setup.ExitCode) { throw 'Pinned AMD model download failed' }
           $cache = Join-Path $env:LOCALAPPDATA 'Monoloque/amd-whisper'
           $work = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/whisper-question").FullName
-          $voice = New-Object -ComObject SAPI.SpVoice
-          $stream = New-Object -ComObject SAPI.SpFileStream
-          $stream.Format.Type = 18 # 16 kHz, mono, PCM16
-          $stream.Open("$work/question.wav", 3)
-          $voice.AudioOutputStream = $stream
-          [void]$voice.Speak('Hey, can you tell me something about yourself?')
-          $stream.Close()
+          # Synthetic German question, generated offline with eSpeak NG.
+          Copy-Item .github/fixtures/diktatfrage.wav "$work/question.wav"
           Push-Location $work
           try {
             # Hosted runners do not have a Ryzen NPU. Exercise the same quantized decoder explicitly on CPU.
-            & "$dir/engines/vulkan/whisper-cli.exe" -ng -m "$cache/ggml-small-q5_1.bin" -f question.wav -l en -nt -otxt -of question -bs 1 -bo 1
+            & "$dir/engines/vulkan/whisper-cli.exe" -ng -m "$cache/ggml-small-q5_1.bin" -f question.wav -l de -nt -otxt -of question -bs 1 -bo 1
             if ($LASTEXITCODE) { throw 'Packaged decoder failed' }
             $text = Get-Content question.txt -Raw
-            if ($text -notmatch 'tell me something about yourself') { throw "Question transcription failed ($text)" }
+            if ($text -notmatch 'kannst du mir etwas erzählen über dich') { throw "Question transcription failed ($text)" }
             Write-Host "PASS packaged Whisper, spoken question preserved ($text)"
           } finally { Pop-Location }
 

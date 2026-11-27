@@ -26,6 +26,10 @@ internal static class Program
         if (args is ["--model-test", var modelReport, var sample, var cacheDirectory])
             return Core.LocalPath.IsLocal(modelReport) && Core.LocalPath.IsLocal(cacheDirectory) && Core.MediaImport.Accepts(sample)
                 ? SmokeTest.RunModels(modelReport, cacheDirectory, sample) : 2;
+        if (args is ["--model-test", var questionReport, var speechSample, var cache, var question])
+            return Core.LocalPath.IsLocal(questionReport) && Core.LocalPath.IsLocal(cache) &&
+                Core.MediaImport.Accepts(speechSample) && Core.MediaImport.Accepts(question)
+                ? SmokeTest.RunModels(questionReport, cache, speechSample, question) : 2;
         if (args is ["--capture-previews", var previews])
             return Core.LocalPath.IsLocal(previews) ? AppPreviews.Export(previews) : 2;
 

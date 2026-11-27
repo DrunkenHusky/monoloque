@@ -148,7 +148,7 @@ internal static class SmokeTest
         finally { DraftStore.TryDeleteWork(root); }
     }
 
-    internal static int RunModels(string report, string root, string sample)
+    internal static int RunModels(string report, string root, string sample, string? question = null)
     {
         try
         {
@@ -187,7 +187,12 @@ internal static class SmokeTest
             File.AppendAllLines(report, [FormattableString.Invariant(
                 $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
             local.ReleaseModelsAsync(timeout.Token).GetAwaiter().GetResult();
-            VerifyInstalledImport(local, sample);
+            VerifyInstalledImport(local, sample, "en", "country");
+            if (question is not null)
+            {
+                VerifyInstalledImport(local, question, "de", "über dich");
+                File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
+            }
             Check(local.LoadedModels == 0, "Completed dictation releases its model handles");
             using var process = Process.GetCurrentProcess();
             File.AppendAllLines(report, [$"PASS released models | process working set {process.WorkingSet64 / 1048576} MiB | peak {process.PeakWorkingSet64 / 1048576} MiB"]);
@@ -201,12 +206,12 @@ internal static class SmokeTest
         }
     }
 
-    private static void VerifyInstalledImport(LocalAi local, string sample)
+    private static void VerifyInstalledImport(LocalAi local, string sample, string language, string expected)
     {
         var folder = Directory.CreateTempSubdirectory("Monoloque-import-");
         try
         {
-            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = "en", AutoCopy = "deny" });
+            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = language, AutoCopy = "deny" });
             var panel = new Panel(folder.FullName, forTests: true, inference: local);
             var frame = new DispatcherFrame();
             var operation = panel.Dispatcher.InvokeAsync(async () =>
@@ -216,7 +221,7 @@ internal static class SmokeTest
                     panel.Show();
                     await panel.ProcessFileAsync(sample);
                     var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
-                    Check(preview.IsVisible && preview.Text.Contains("country", StringComparison.OrdinalIgnoreCase),
+                    Check(preview.IsVisible && preview.Text.Contains(expected, StringComparison.OrdinalIgnoreCase),
                         "Installed import displays the real transcript");
                     Check(!File.Exists(Path.Combine(folder.FullName, "pending.json")) &&
                           !Directory.EnumerateDirectories(folder.FullName, "processing-*").Any(), "Completed import cleanup");
