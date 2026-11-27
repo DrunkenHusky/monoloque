@@ -24,11 +24,12 @@ internal sealed class MicrophoneCapture : IDisposable
 {
     private readonly MMDevice device;
     private readonly WasapiCapture capture;
-    private readonly WaveFileWriter writer;
+    private readonly PrivateRecording writer;
     private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object writeLock = new();
     private Exception? writeFailure;
     private float level;
+    private readonly WaveFormat meterFormat;
     private long lastFlush = Environment.TickCount64;
     private bool disposed;
 
@@ -43,7 +44,9 @@ internal sealed class MicrophoneCapture : IDisposable
         try
         {
             capture = new WasapiCapture(device);
-            try { writer = new WaveFileWriter(path, capture.WaveFormat); }
+            meterFormat = capture.WaveFormat is WaveFormatExtensible extended
+                ? extended.ToStandardWaveFormat() : capture.WaveFormat;
+            try { writer = new PrivateRecording(path, capture.WaveFormat); }
             catch
             {
                 capture.Dispose();
@@ -83,10 +86,13 @@ internal sealed class MicrophoneCapture : IDisposable
                     lastFlush = Environment.TickCount64;
                 }
 
-                var format = capture.WaveFormat;
+                var format = meterFormat;
                 var peak = 0f;
+                var sampleSize = format.BitsPerSample / 8;
+                if (sampleSize is not (2 or 3 or 4))
+                    return;
                 // WASAPI generally supplies IEEE float or signed 16-bit PCM in shared mode.
-                for (var offset = 0; offset + format.BlockAlign <= args.BytesRecorded; offset += format.BlockAlign)
+                for (var offset = 0; offset + sampleSize <= args.BytesRecorded; offset += sampleSize)
                 {
                     if (format.BitsPerSample == 32)
                     {
@@ -109,7 +115,7 @@ internal sealed class MicrophoneCapture : IDisposable
                 }
                 Volatile.Write(ref level, float.IsFinite(peak) ? Math.Min(peak, 1) : 0);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
             {
                 writeFailure = error;
                 capture.StopRecording();
@@ -123,7 +129,8 @@ internal sealed class MicrophoneCapture : IDisposable
         {
             Exception? failure = args.Exception ?? writeFailure;
             try { writer.Dispose(); }
-            catch (IOException error) { failure ??= error; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            { failure ??= error; }
 
             if (failure is null)
                 stopped.TrySetResult();
@@ -147,37 +154,20 @@ internal sealed class MicrophoneCapture : IDisposable
 
 internal static class AudioFiles
 {
-    public static string[] Segment(string path, string work, CancellationToken token)
+    public static IEnumerable<string> Segment(string path, string work, CancellationToken token)
     {
-        try
-        {
-            using var reader = new MediaFoundationReader(path);
-            return Segment(reader, work, token);
-        }
-        catch (Exception error) when ((error is System.Runtime.InteropServices.COMException or FormatException) &&
-            Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
-        {
-            using var reader = new WaveFileReader(path);
-            return Segment(reader, work, token);
-        }
-    }
-
-    private static string[] Segment(IWaveProvider input, string work, CancellationToken token)
-    {
+        token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(work);
+        var privateRecording = Path.GetExtension(path).Equals(".mqa", StringComparison.OrdinalIgnoreCase);
+        using var source = privateRecording ? null : File.OpenRead(path);
+        using var reader = source is null ? PrivateRecording.Open(path) : OpenMedia(source, path);
         var format = new WaveFormat(16000, 16, 1);
-        if (input.WaveFormat.Equals(format))
-            return WriteParts(input, format, work, token);
-
-        using var resampled = new MediaFoundationResampler(input, format) { ResamplerQuality = 60 };
-        return WriteParts(resampled, format, work, token);
-    }
-
-    private static string[] WriteParts(IWaveProvider audio, WaveFormat format, string work, CancellationToken token)
-    {
-        var result = new List<string>();
+        using var resampled = reader.WaveFormat.Equals(format) ? null :
+            new MediaFoundationResampler(reader, format) { ResamplerQuality = 60 };
+        IWaveProvider audio = resampled is null ? reader : resampled;
         var buffer = new byte[28 * format.AverageBytesPerSecond];
         var used = 0;
+        var file = Path.Combine(work, $"segment-{Guid.NewGuid():N}.wav");
 
         while (true)
         {
@@ -187,25 +177,38 @@ internal static class AudioFiles
             if (read != 0 && used < buffer.Length)
                 continue;
             if (used == 0)
-                break;
+                yield break;
 
             var end = read == 0 ? used : QuietBoundary(buffer, format);
             if (HasSound(buffer.AsSpan(0, end)))
             {
-                var file = Path.Combine(work, $"audio-{result.Count:D5}.wav");
-                using var writer = new WaveFileWriter(file, format);
-                writer.Write(buffer, 0, end);
-                result.Add(file);
+                // Only this segment exists while Whisper is reading it. Iterator disposal also
+                // removes it when inference fails, the user cancels, or enumeration ends early.
+                try
+                {
+                    using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var writer = new WaveFileWriter(output, format))
+                        writer.Write(buffer, 0, end);
+                    yield return file;
+                }
+                finally { Core.DraftStore.TryDelete(file); }
             }
-
             if (read == 0)
-                break;
-
+                yield break;
             used -= end;
             Buffer.BlockCopy(buffer, end, buffer, 0, used);
         }
+    }
 
-        return result.ToArray();
+    private static WaveStream OpenMedia(FileStream source, string path)
+    {
+        try { return new StreamMediaFoundationReader(source, new MediaFoundationReader.MediaFoundationReaderSettings { SingleReaderObject = true }); }
+        catch (Exception error) when ((error is System.Runtime.InteropServices.COMException or FormatException) &&
+            Path.GetExtension(path).Equals(".wav", StringComparison.OrdinalIgnoreCase))
+        {
+            source.Position = 0;
+            return new WaveFileReader(source);
+        }
     }
 
     private static bool HasSound(ReadOnlySpan<byte> samples)

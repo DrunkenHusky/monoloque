@@ -1,5 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Security.Cryptography;
+using Monoloque.Windows;
+using NAudio.Wave;
 
 namespace Monoloque.Core;
 
@@ -28,11 +31,7 @@ internal sealed record Preferences
     public bool IncludeClipboard { get; set; }
     public string Context { get; set; } = "";
     public string ScreenshotNote { get; set; } = "";
-    public bool UseCloud { get; set; }
-    public bool CloudConsent { get; set; }
     public bool EnableAutomation { get; set; }
-    public string SendTo { get; set; } = "";
-    public string AfterCopy { get; set; } = "";
     public double? Left { get; set; }
     public double? Top { get; set; }
 }
@@ -76,23 +75,98 @@ internal sealed record Dictation(
 
 internal sealed class DraftStore(string root)
 {
-    private string PendingPath => Path.Combine(root, "pending.json");
-    public string AudioPath(Draft draft) => Path.Combine(root, $"{draft.Id:N}.wav");
-    public string WorkPath(Draft draft) => Path.Combine(root, $"processing-{draft.Id:N}");
+    private static readonly JsonSerializerOptions JsonOptions = new() { RespectNullableAnnotations = true };
+    private string PendingPath => CheckedPath("pending.json");
+    public string AudioPath(Draft draft) => CheckedPath($"{draft.Id:N}.mqa");
+    public string RecordingInput(Draft draft)
+    {
+        string path = AudioPath(draft);
+        string legacy = CheckedPath($"{draft.Id:N}.wav");
+        if (File.Exists(legacy))
+            UpgradeRecording(legacy, path);
+        return path;
+    }
 
-    public Preferences LoadPreferences() => Read<Preferences>(Path.Combine(root, "preferences.json")) ?? new();
-    public void SavePreferences(Preferences value) => Write(Path.Combine(root, "preferences.json"), value);
+    public string WorkPath(Draft draft) => CheckedPath($"processing-{draft.Id:N}");
+
+    private string CheckedPath(string name)
+    {
+        var path = Path.Combine(root, name);
+        if (!LocalPath.IsLocal(path))
+            throw new IOException(T.Get("LocalFolderRequired"));
+        return path;
+    }
+
+    public Preferences LoadPreferences()
+    {
+        // Versions through 0.1.0 could retain an encrypted transcription-service key.
+        TryDelete(Path.Combine(root, "openai-key"));
+        TryDelete(Path.Combine(root, "openai-key.tmp"));
+        TryDelete(Path.Combine(root, "preferences.json.tmp"));
+        return Read<Preferences>(CheckedPath("preferences.json")) ?? new();
+    }
+
+    public void SavePreferences(Preferences value) => Write(CheckedPath("preferences.json"), value);
 
     public Draft? LoadDraft()
     {
         var draft = Read<Draft>(PendingPath);
-        if (draft is not null && (draft.ImportedFile is not null ||
-            File.Exists(AudioPath(draft)) && new FileInfo(AudioPath(draft)).Length > 44))
-            return draft;
-
-        if (draft is not null)
-            Discard(draft);
+        if (draft is null)
+            return null;
+        draft.Screenshots.RemoveAll(file => !LocalPath.IsLocal(file));
+        if (draft.ImportedFile is not null)
+        {
+            if (LocalPath.IsLocal(draft.ImportedFile))
+                return draft;
+        }
+        else
+        {
+            try
+            {
+                var path = RecordingInput(draft);
+                if (File.Exists(path))
+                {
+                    using var recording = PrivateRecording.Open(path);
+                    if (recording.Length > 0)
+                        return draft;
+                }
+            }
+            // A locked or damaged file leaves the UI available for retry and explicit discard.
+            catch (Exception e) when (e is IOException or CryptographicException or InvalidDataException or
+                UnauthorizedAccessException or FormatException)
+            { return draft; }
+        }
+        Discard(draft);
         return null;
+    }
+
+    private static void UpgradeRecording(string legacy, string path)
+    {
+        // Publish the protected journal atomically before removing the old recording.
+        if (!File.Exists(path))
+        {
+            string staging = path + ".tmp";
+            if (!LocalPath.IsLocal(staging))
+                throw new IOException(T.Get("LocalFolderRequired"));
+            TryDelete(staging);
+            try
+            {
+                using (var input = new WaveFileReader(legacy))
+                using (var output = new PrivateRecording(staging, input.WaveFormat))
+                {
+                    var block = input.WaveFormat.BlockAlign;
+                    if (block <= 0)
+                        throw new InvalidDataException(T.Get("InvalidMedia"));
+                    var buffer = new byte[65536 - 65536 % block];
+                    int count;
+                    while ((count = input.Read(buffer, 0, buffer.Length)) > 0)
+                        output.Write(buffer, 0, count);
+                }
+                File.Move(staging, path);
+            }
+            finally { TryDelete(staging); }
+        }
+        File.Delete(legacy);
     }
 
     public void SaveDraft(Draft draft) => Write(PendingPath, draft);
@@ -101,24 +175,35 @@ internal sealed class DraftStore(string root)
     {
         File.Delete(PendingPath);
         TryDelete(AudioPath(draft));
+        TryDelete(CheckedPath($"{draft.Id:N}.wav"));
     }
 
     public void Discard(Draft draft)
     {
-        File.Delete(PendingPath);
-        TryDelete(AudioPath(draft));
-        foreach (var file in draft.Screenshots.Where(IsMonoloqueScreenshot))
+        Complete(draft);
+        foreach (var file in draft.Screenshots.Where(file => IsMonoloqueScreenshot(file) && LocalPath.IsLocal(file)))
             TryDelete(file);
     }
 
     public void CleanWorkDirectories()
     {
         foreach (var folder in Directory.EnumerateDirectories(root, "processing-*"))
-            TryDeleteWork(folder);
-        foreach (var file in Directory.EnumerateFiles(root, "*.wav"))
         {
-            if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var id) &&
-                Read<Draft>(PendingPath)?.Id != id)
+            if (Guid.TryParseExact(Path.GetFileName(folder)["processing-".Length..], "N", out _) &&
+                LocalPath.IsLocal(folder))
+                TryDeleteWork(folder);
+        }
+        TryDelete(Path.Combine(root, "pending.json.tmp"));
+        var pending = Read<Draft>(PendingPath);
+        foreach (var file in Directory.EnumerateFiles(root))
+        {
+            var name = Path.GetFileName(file);
+            if (name.EndsWith(".mqa.tmp", StringComparison.OrdinalIgnoreCase) &&
+                Guid.TryParseExact(name[..^8], "N", out _))
+                TryDelete(file);
+            else if (Path.GetExtension(name) is ".mqa" or ".wav" &&
+                Guid.TryParseExact(Path.GetFileNameWithoutExtension(name), "N", out var id) && pending?.Id != id &&
+                (pending is not null || !File.Exists(PendingPath)))
                 TryDelete(file);
         }
     }
@@ -147,16 +232,62 @@ internal sealed class DraftStore(string root)
 
     private static TData? Read<TData>(string path) where TData : class
     {
-        try { return File.Exists(path) ? JsonSerializer.Deserialize<TData>(File.ReadAllText(path)) : null; }
+        if (!File.Exists(path))
+            return null;
+        var bytes = File.ReadAllBytes(path);
+        byte[]? clear = null;
+        try
+        {
+            // Existing JSON is read once and rewritten under the current Windows user's DPAPI key.
+            // The DPAPI envelope starts with a binary version field; legacy documents start with '{'.
+            var start = 0;
+            if (bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble))
+                start = System.Text.Encoding.UTF8.Preamble.Length;
+            while (start < bytes.Length && bytes[start] is 9 or 10 or 13 or 32)
+                start++;
+            if (start < bytes.Length && bytes[start] == '{')
+            {
+                var legacy = JsonSerializer.Deserialize<TData>(bytes.AsSpan(start), JsonOptions);
+                if (legacy is not null)
+                    Write(path, legacy);
+                return legacy;
+            }
+            clear = ProtectedData.Unprotect(bytes, null, DataProtectionScope.CurrentUser);
+            return JsonSerializer.Deserialize<TData>(clear, JsonOptions);
+        }
         catch (JsonException) { return null; }
-        catch (IOException) { return null; }
+        catch (CryptographicException) { return null; }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+            if (clear is not null)
+                CryptographicOperations.ZeroMemory(clear);
+        }
     }
 
     private static void Write<TData>(string path, TData value)
     {
         var temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(value));
-        File.Move(temporary, path, overwrite: true);
+        if (!LocalPath.IsLocal(temporary))
+            throw new IOException(T.Get("LocalFolderRequired"));
+        var clear = JsonSerializer.SerializeToUtf8Bytes(value);
+        try
+        {
+            var encrypted = ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
+            // Replace a stale temporary file without writing through an existing link.
+            File.Delete(temporary);
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(encrypted);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(clear);
+            TryDelete(temporary);
+        }
     }
 }
 

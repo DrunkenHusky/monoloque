@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
@@ -65,7 +66,22 @@ internal static class Desktop
             RemoveClipboardFormatListener(window);
     }
 
-    public static async Task CopyAsync(string text, string[]? paths = null)
+    public static bool CanUseLocalClipboard
+    {
+        get
+        {
+            if (SystemParameters.IsRemoteSession)
+                return false;
+            // WTSClientProtocolType also identifies remote sessions under RemoteFX.
+            var available = WTSQuerySessionInformation(IntPtr.Zero, -1, 16, out var data, out var size);
+            try { return available && size >= 2 && data != IntPtr.Zero && Marshal.ReadInt16(data) == 0; }
+            finally { if (data != IntPtr.Zero) WTSFreeMemory(data); }
+        }
+    }
+
+    public static string ClipboardError => Core.T.Get(CanUseLocalClipboard ? "ClipboardError" : "RemoteClipboard");
+
+    public static DataObject ClipboardPayload(string text, string[]? paths = null)
     {
         var data = new DataObject();
         if (paths is not null)
@@ -76,10 +92,20 @@ internal static class Desktop
         }
         else
             data.SetText(text, TextDataFormat.UnicodeText);
-        data.SetData(ClipboardPrivacy, new MemoryStream([1]));
+        data.SetData(ClipboardPrivacy, new MemoryStream([1, 0, 0, 0]));
+        data.SetData("CanIncludeInClipboardHistory", new MemoryStream([0, 0, 0, 0]));
+        data.SetData("CanUploadToCloudClipboard", new MemoryStream([0, 0, 0, 0]));
 
+        return data;
+    }
+
+    public static async Task CopyAsync(string text, string[]? paths = null)
+    {
+        var data = ClipboardPayload(text, paths);
         for (var retry = 0; ; retry++)
         {
+            if (!CanUseLocalClipboard)
+                throw new ExternalException(Core.T.Get("RemoteClipboard"));
             try
             {
                 Clipboard.SetDataObject(data, copy: true);
@@ -92,35 +118,119 @@ internal static class Desktop
         }
     }
 
-    public static IDataObject? ReadClipboard()
+    public static void ProtectTextCopy(Window window)
     {
-        if (ClipboardOwnerIsPasswordManager())
+        // WPF's built-in Ctrl+C and context-menu commands otherwise bypass our flags.
+        CommandManager.AddPreviewExecutedHandler(window, async (_, args) =>
+        {
+            if (args.Command != ApplicationCommands.Copy && args.Command != ApplicationCommands.Cut ||
+                args.OriginalSource is not System.Windows.Controls.TextBox box)
+                return;
+            args.Handled = true;
+            var selected = box.SelectedText;
+            var start = box.SelectionStart;
+            var cut = args.Command == ApplicationCommands.Cut;
+            if (selected.Length == 0 || cut && box.IsReadOnly)
+                return;
+            try
+            {
+                await CopyAsync(selected);
+                if (cut && !box.IsReadOnly && box.SelectionStart == start && box.SelectedText == selected)
+                    box.SelectedText = "";
+            }
+            catch (ExternalException)
+            {
+                MessageBox.Show(window, ClipboardError, "Monoloque", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        });
+    }
+
+    public static uint ClipboardSequence => GetClipboardSequenceNumber();
+
+    // Read Windows' DWORD flags natively. A clipboard producer can register arbitrary
+    // formats, none of which should be deserialized as a CLR object.
+    private static bool ClipboardFlagsAllowRead()
+    {
+        if (!OpenClipboard(IntPtr.Zero))
+            throw new ExternalException("Clipboard busy.");
+        try
+        {
+            foreach (var name in new[] { "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+            {
+                var format = RegisterClipboardFormat(name);
+                if (!IsClipboardFormatAvailable(format))
+                    continue;
+                var handle = GetClipboardData(format);
+                if (handle == IntPtr.Zero || GlobalSize(handle) < 4)
+                    return false;
+                var pointer = GlobalLock(handle);
+                if (pointer == IntPtr.Zero)
+                    return false;
+                try { if (Marshal.ReadInt32(pointer) != 1) return false; }
+                finally { GlobalUnlock(handle); }
+            }
+            return true;
+        }
+        finally { CloseClipboard(); }
+    }
+
+    public static bool ClipboardFormatFits(uint sequence, uint format, uint maxBytes)
+    {
+        if (!OpenClipboard(IntPtr.Zero))
+            throw new ExternalException("Clipboard busy.");
+        try
+        {
+            if (sequence != ClipboardSequence || !IsClipboardFormatAvailable(format))
+                return false;
+            var size = GlobalSize(GetClipboardData(format));
+            return size > 0 && size <= maxBytes;
+        }
+        finally { CloseClipboard(); }
+    }
+
+    public static bool ClipboardBitmapFits(uint sequence)
+    {
+        if (!OpenClipboard(IntPtr.Zero))
+            throw new ExternalException("Clipboard busy.");
+        try
+        {
+            if (sequence != ClipboardSequence || !IsClipboardFormatAvailable(2))
+                return false;
+            // Validate the packed DIB before asking WPF to convert it into pixels.
+            var handle = GetClipboardData(8);
+            if (handle == IntPtr.Zero || GlobalSize(handle) is < 40 or > 160_001_024)
+                return false;
+            var pointer = GlobalLock(handle);
+            if (pointer == IntPtr.Zero)
+                return false;
+            try
+            {
+                return Marshal.ReadInt32(pointer) >= 40 &&
+                    SupportedImageSize(Marshal.ReadInt32(pointer, 4), Math.Abs((long)Marshal.ReadInt32(pointer, 8)));
+            }
+            finally { GlobalUnlock(handle); }
+        }
+        finally { CloseClipboard(); }
+    }
+
+    public static IDataObject? ReadClipboard(uint sequence)
+    {
+        if (sequence == 0 || !CanUseLocalClipboard || ClipboardSequence != sequence || ClipboardOwnerIsPasswordManager() || !ClipboardFlagsAllowRead())
             return null;
 
         var data = Clipboard.GetDataObject();
-        if (data is null)
+        if (data is null || ClipboardSequence != sequence)
             return null;
-
         foreach (var format in data.GetFormats(autoConvert: false))
         {
             if (format.Equals(ClipboardPrivacy, StringComparison.OrdinalIgnoreCase) ||
                 format.Contains("Clipboard Viewer Ignore", StringComparison.OrdinalIgnoreCase) ||
                 format.Contains("password", StringComparison.OrdinalIgnoreCase) ||
-                format.Contains("keepass", StringComparison.OrdinalIgnoreCase))
+                format.Contains("keepass", StringComparison.OrdinalIgnoreCase) ||
+                format.Equals("org.nspasteboard.ConcealedType", StringComparison.OrdinalIgnoreCase))
                 return null;
-
-            if (format is "CanIncludeInClipboardHistory" or "CanUploadToCloudClipboard")
-            {
-                var value = data.GetData(format, autoConvert: false);
-                if (value is int flag && flag == 0)
-                    return null;
-                if (value is MemoryStream bytes && bytes.ToArray() is [0, 0, 0, 0])
-                    return null;
-                if (value is byte[] array && array is [0, 0, 0, 0])
-                    return null;
-            }
         }
-        return data;
+        return ClipboardSequence == sequence ? data : null;
     }
 
     private static bool ClipboardOwnerIsPasswordManager()
@@ -146,22 +256,54 @@ internal static class Desktop
         using (var graphics = Graphics.FromImage(image))
             graphics.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
 
-        using var stream = new MemoryStream();
-        image.Save(stream, System.Drawing.Imaging.ImageFormat.Png);
-        stream.Position = 0;
-        return DecodeImage(stream);
+        var bits = image.LockBits(new Rectangle(0, 0, image.Width, image.Height),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly, image.PixelFormat);
+        try
+        {
+            var result = BitmapSource.Create(image.Width, image.Height, 96, 96, PixelFormats.Bgr24, null,
+                bits.Scan0, checked(bits.Stride * image.Height), bits.Stride);
+            result.Freeze();
+            return result;
+        }
+        finally { image.UnlockBits(bits); }
     }
 
-    public static BitmapSource DecodeImage(Stream stream) =>
-        BitmapFrame.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+    internal static bool SupportedImageSize(long width, long height) =>
+        width is > 0 and <= 16384 && height is > 0 and <= 16384 && width * height <= 40_000_000;
+
+    public static BitmapSource DecodeImage(Stream stream)
+    {
+        // The watcher only accepts PNGs. Check IHDR before WIC allocates decoded pixels.
+        Span<byte> header = stackalloc byte[24];
+        stream.ReadExactly(header);
+        if (!header[..8].SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }) ||
+            !header[12..16].SequenceEqual("IHDR"u8) ||
+            !SupportedImageSize(BinaryPrimitives.ReadUInt32BigEndian(header[16..]), BinaryPrimitives.ReadUInt32BigEndian(header[20..])) ||
+            stream.Length > 160_000_000)
+            throw new InvalidDataException("Unsupported screenshot size or format.");
+        stream.Position = 0;
+        var result = BitmapFrame.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+        result.Freeze();
+        return result;
+    }
 
     public static string PixelHash(BitmapSource bitmap)
     {
-        var compatible = new FormatConvertedBitmap(bitmap, PixelFormats.Bgr24, null, 0);
+        if (!SupportedImageSize(bitmap.PixelWidth, bitmap.PixelHeight))
+            throw new InvalidDataException("Unsupported screenshot dimensions.");
+        var compatible = bitmap.Format == PixelFormats.Bgr24 ? bitmap :
+            new FormatConvertedBitmap(bitmap, PixelFormats.Bgr24, null, 0);
         var stride = compatible.PixelWidth * 3;
-        var pixels = new byte[checked(stride * compatible.PixelHeight)];
-        compatible.CopyPixels(pixels, stride, 0);
-        return $"{compatible.PixelWidth}x{compatible.PixelHeight}:{Convert.ToHexString(SHA256.HashData(pixels))}";
+        var rowsPerRead = Math.Max(1, 65_536 / stride);
+        var pixels = new byte[rowsPerRead * stride];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        for (var row = 0; row < compatible.PixelHeight; row += rowsPerRead)
+        {
+            var rows = Math.Min(rowsPerRead, compatible.PixelHeight - row);
+            compatible.CopyPixels(new Int32Rect(0, row, compatible.PixelWidth, rows), pixels, stride, 0);
+            hash.AppendData(pixels, 0, rows * stride);
+        }
+        return $"{compatible.PixelWidth}x{compatible.PixelHeight}:{Convert.ToHexString(hash.GetHashAndReset())}";
     }
 
     public static void SavePng(BitmapSource bitmap, string path)
@@ -204,6 +346,18 @@ internal static class Desktop
         finally { Marshal.FreeCoTaskMem(path); }
     }
 
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int info, out IntPtr buffer, out uint size);
+    [DllImport("wtsapi32.dll")] private static extern void WTSFreeMemory(IntPtr buffer);
+    [DllImport("user32.dll")] private static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll")] private static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")] private static extern nuint GlobalSize(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern IntPtr GlobalLock(IntPtr handle);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(IntPtr handle);
     [DllImport("user32.dll")]
     private static extern IntPtr GetClipboardOwner();
 

@@ -45,3 +45,117 @@ Filename: "{app}\Monoloque.exe"; Description: "{cm:LaunchProgram,Monoloque}"; Fl
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Monoloque"; Flags: uninsdeletevalue
+
+[Messages]
+german.ReadyLabel1=Monoloque wird für dein Windows-Konto installiert. Windows fragt nach Administratorrechten, um ausgehende Netzwerkverbindungen von Monoloque.exe zu sperren.
+english.ReadyLabel1=Monoloque installs for your Windows account. Windows requests administrator approval to block outbound network connections from Monoloque.exe.
+
+[CustomMessages]
+german.FirewallError=Die Windows-Firewallregel für Monoloque konnte nicht eingerichtet werden. Prüfe den Windows-Firewalldienst und bestätige die Administratorabfrage.
+english.FirewallError=Setup could not create the Windows Firewall rule for Monoloque. Check the Windows Firewall service and approve the administrator prompt.
+german.FirewallRemoveError=Die Firewallregel für die entfernte Monoloque.exe ist noch vorhanden. Sie kann in der Windows Defender Firewall mit erweiterter Sicherheit entfernt werden.
+english.FirewallRemoveError=The firewall rule for the removed Monoloque.exe remains in place. You can remove it in Windows Defender Firewall with Advanced Security.
+
+[Code]
+var
+  RemoveRuleOnFailure: Boolean;
+
+function AppPath: String;
+begin
+  Result := ExpandConstant('{app}\Monoloque.exe');
+end;
+
+function RuleName: String;
+begin
+  Result := 'Monoloque Offline (' + AppPath + ')';
+end;
+
+function HasRule(const RequireBlock: Boolean): Boolean;
+var
+  Policy, Rule: Variant;
+  Enabled: Boolean;
+  Direction, Action, Profiles, Protocol: Integer;
+  RemoteAddresses, LocalAddresses, InterfaceTypes: String;
+begin
+  Result := False;
+  try
+    Policy := CreateOleObject('HNetCfg.FwPolicy2');
+    Rule := Policy.Rules.Item(RuleName);
+    if CompareText(Rule.ApplicationName, AppPath) <> 0 then Exit;
+    if not RequireBlock then begin
+      Result := True;
+      Exit;
+    end;
+    Enabled := Rule.Enabled;
+    Direction := Rule.Direction;
+    Action := Rule.Action;
+    Profiles := Rule.Profiles;
+    Protocol := Rule.Protocol;
+    RemoteAddresses := Rule.RemoteAddresses;
+    LocalAddresses := Rule.LocalAddresses;
+    InterfaceTypes := Rule.InterfaceTypes;
+    Result := Enabled and (Direction = 2) and (Action = 0) and
+      ((Profiles and 7) = 7) and (Protocol = 256) and
+      (RemoteAddresses = '*') and (LocalAddresses = '*') and
+      (CompareText(InterfaceTypes, 'All') = 0);
+  except
+    { A fresh installation has no matching rule. }
+  end;
+end;
+
+function ConfigureRule(const Operation: String): Boolean;
+var
+  Netsh, Params, SystemDir: String;
+  Code: Integer;
+begin
+  SystemDir := ExpandConstant('{sys}');
+  Netsh := AddBackslash(SystemDir) + 'netsh.exe';
+  Params := 'advfirewall firewall ' + Operation + ' rule name="' + RuleName +
+    '" program="' + AppPath + '" dir=out';
+  if Operation = 'set' then Params := Params + ' new';
+  if Operation <> 'delete' then
+    Params := Params + ' action=block enable=yes profile=any protocol=any localip=any remoteip=any interfacetype=any';
+  if IsAdmin then
+    Result := Exec(Netsh, Params, SystemDir, SW_HIDE, ewWaitUntilTerminated, Code)
+  else
+    Result := ShellExec('runas', Netsh, Params, SystemDir, SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := Result and (Code = 0);
+  if not Result then
+    Log(Format('Windows Firewall configuration failed (%d).', [Code]));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Existed: Boolean;
+begin
+  Result := '';
+  if HasRule(True) then Exit;
+  if HasRule(False) then begin
+    if ConfigureRule('set') and HasRule(True) then Exit;
+    Result := CustomMessage('FirewallError');
+    Exit;
+  end;
+  Existed := FileExists(AppPath);
+  if ConfigureRule('add') then begin
+    RemoveRuleOnFailure := not Existed;
+    if HasRule(True) then Exit;
+  end;
+  Result := CustomMessage('FirewallError');
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then RemoveRuleOnFailure := False;
+end;
+
+procedure DeinitializeSetup;
+begin
+  if RemoveRuleOnFailure then ConfigureRule('delete');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and HasRule(False) then
+    if not ConfigureRule('delete') then
+      SuppressibleMsgBox(CustomMessage('FirewallRemoveError'), mbInformation, MB_OK, IDOK);
+end;

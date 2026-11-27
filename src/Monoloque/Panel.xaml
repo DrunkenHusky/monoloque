@@ -62,7 +62,7 @@
                      AutomationProperties.Name="{DynamicResource LevelLabel}"
                      BorderThickness="0" Background="{DynamicResource Stroke}" Foreground="{DynamicResource Accent}"/>
       </Grid>
-      <TextBox x:Name="Preview" Margin="14,9,14,0" Padding="9,6" Visibility="Collapsed" IsReadOnly="True"
+      <TextBox x:Name="Preview" IsUndoEnabled="False" Margin="14,9,14,0" Padding="9,6" Visibility="Collapsed" IsReadOnly="True"
                Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}" BorderBrush="{DynamicResource Stroke}"
                MaxHeight="146" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="{DynamicResource Result}"/>
 

@@ -11,13 +11,6 @@
       <Setter Property="Padding" Value="8,4"/>
       <Setter Property="Margin" Value="0,4,0,12"/>
     </Style>
-    <Style TargetType="PasswordBox">
-      <Setter Property="Background" Value="{DynamicResource Surface}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Ink}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Stroke}"/>
-      <Setter Property="Padding" Value="8,4"/>
-      <Setter Property="Margin" Value="0,4,0,0"/>
-    </Style>
     <Style TargetType="ComboBox">
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Margin" Value="0,4,0,12"/>
@@ -86,14 +79,6 @@
             <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
             <Button Style="{StaticResource Control}" Content="{DynamicResource ModelSetup}" HorizontalAlignment="Left" Click="PrepareClick"/>
             <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource ModelHint}" Margin="0,6,0,16"/>
-            <CheckBox x:Name="CloudBox" Content="{DynamicResource CloudOption}"/>
-            <CheckBox x:Name="ConsentBox">
-              <TextBlock Text="{DynamicResource CloudConsent}" TextWrapping="Wrap"/>
-            </CheckBox>
-            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource KeyLabel}" Target="{Binding ElementName=KeyBox}"/>
-            <PasswordBox x:Name="KeyBox"/>
-            <TextBlock x:Name="KeyState" Style="{StaticResource Hint}" Margin="0,5,0,8"/>
-            <CheckBox x:Name="DeleteKeyBox" Content="{DynamicResource RemoveKey}"/>
           </StackPanel>
         </ScrollViewer>
       </TabItem>
@@ -162,18 +147,6 @@
         <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel Margin="15">
             <CheckBox x:Name="AutomationBox" Content="{DynamicResource EnableAutomation}"/>
-            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource SendTarget}" Target="{Binding ElementName=SendBox}"/>
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
-                      Click="ChooseSendTarget" Margin="7,4,0,12"/>
-              <TextBox x:Name="SendBox"/>
-            </DockPanel>
-            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource AfterCopy}" Target="{Binding ElementName=HookBox}"/>
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Style="{StaticResource Control}" Content="{DynamicResource Choose}"
-                      Click="ChooseCopyHook" Margin="7,4,0,12"/>
-              <TextBox x:Name="HookBox"/>
-            </DockPanel>
             <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource AutomationHint}"/>
           </StackPanel>
         </ScrollViewer>

@@ -1,7 +1,11 @@
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 
 namespace Monoloque.Windows;
 
@@ -9,45 +13,107 @@ internal sealed record AutomationReply(bool Ok, string Message, string? Json = n
 
 internal static class Automation
 {
-    private static string PipeName => $"Monoloque-{Process.GetCurrentProcess().SessionId}";
+    private static readonly int SessionId = GetSessionId();
+    private static string PipeName => $"Monoloque-{SessionId}";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+    private static readonly byte[] Newline = [(byte)'\n'];
 
-    public static async Task ServeAsync(Func<string, Task<AutomationReply>> handle, CancellationToken token)
+    private static int GetSessionId()
     {
+        using var process = Process.GetCurrentProcess();
+        return process.SessionId;
+    }
+
+    internal static PipeSecurity CreateSecurity()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.User ?? throw new UnauthorizedAccessException();
+        var security = new PipeSecurity();
+        security.SetOwner(owner);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        // A same-account SMB connection can otherwise satisfy a user-only pipe ACL.
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
+            PipeAccessRights.FullControl, AccessControlType.Deny));
+        security.AddAccessRule(new PipeAccessRule(owner, PipeAccessRights.FullControl, AccessControlType.Allow));
+        return security;
+    }
+
+    public static async Task ServeAsync(Func<string, Task<AutomationReply>> handle, CancellationToken token, string? pipeName = null)
+    {
+        var security = CreateSecurity();
         while (!token.IsCancellationRequested)
         {
             try
             {
-                await using var server = new NamedPipeServerStream(PipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                await server.WaitForConnectionAsync(token);
-                using var reader = new StreamReader(server, Encoding.UTF8, leaveOpen: true);
-                await using var writer = new StreamWriter(server, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
-                using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                readTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-                var command = await reader.ReadLineAsync(readTimeout.Token);
-                if (command is not null)
+                await using var server = NamedPipeServerStreamAcl.Create(pipeName ?? PipeName, PipeDirection.InOut, 1,
+                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.FirstPipeInstance, 4096, 4096, security);
+                await server.WaitForConnectionAsync(token).ConfigureAwait(false);
+                if (!GetNamedPipeClientSessionId(server.SafePipeHandle, out var clientSession) || clientSession != SessionId)
+                    continue;
+                try
                 {
-                    var reply = await handle(command);
-                    await writer.WriteLineAsync(JsonSerializer.Serialize(reply, JsonOptions).AsMemory(), token);
+                    using var reader = new StreamReader(server, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+                    using var ioTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    ioTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                    var command = await ReadLineAsync(reader, 16, ioTimeout.Token).ConfigureAwait(false);
+                    if (command is not ("show" or "start" or "stop" or "screenshot" or "send"))
+                        continue;
+                    ioTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
+                    var reply = await handle(command).ConfigureAwait(false);
+                    ioTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+                    await JsonSerializer.SerializeAsync(server, reply, JsonOptions, ioTimeout.Token).ConfigureAwait(false);
+                    await server.WriteAsync(Newline, ioTimeout.Token).ConfigureAwait(false);
                 }
+                catch (IOException) { }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
             }
-            catch (IOException) { }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Another open instance can be finishing its reply. Avoid spinning on a reserved name.
+                await Task.Delay(250, token).ConfigureAwait(false);
+            }
         }
     }
 
-    public static async Task<AutomationReply> RequestAsync(string action)
+    public static async Task<AutomationReply> RequestAsync(string action, string? pipeName = null)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var client = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        await client.ConnectAsync(4000, timeout.Token);
-        await using var writer = new StreamWriter(client, new UTF8Encoding(false), leaveOpen: true) { AutoFlush = true };
+        await using var client = new NamedPipeClientStream(".", pipeName ?? PipeName, PipeDirection.InOut,
+            PipeOptions.Asynchronous, TokenImpersonationLevel.Identification);
+        await client.ConnectAsync(4000, timeout.Token).ConfigureAwait(false);
+        using (var identity = WindowsIdentity.GetCurrent())
+        {
+            var owner = client.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
+            if (owner is null || !owner.Equals(identity.User))
+                throw new UnauthorizedAccessException();
+        }
+        await client.WriteAsync(Encoding.UTF8.GetBytes(action + "\n"), timeout.Token).ConfigureAwait(false);
         using var reader = new StreamReader(client, Encoding.UTF8, leaveOpen: true);
-        await writer.WriteLineAsync(action.AsMemory(), timeout.Token);
-        var line = await reader.ReadLineAsync(timeout.Token) ?? throw new IOException("Monoloque did not reply.");
-        return JsonSerializer.Deserialize<AutomationReply>(line, JsonOptions) ?? throw new IOException("Invalid reply.");
+        var line = await ReadLineAsync(reader, 32 * 1024 * 1024, timeout.Token).ConfigureAwait(false);
+        try
+        {
+            return JsonSerializer.Deserialize<AutomationReply>(line, JsonOptions) ?? throw new IOException("Invalid reply.");
+        }
+        catch (JsonException error) { throw new IOException("Invalid reply.", error); }
+    }
+
+    private static async Task<string> ReadLineAsync(StreamReader reader, int maximum, CancellationToken token)
+    {
+        var line = new StringBuilder();
+        var buffer = new char[Math.Min(4096, maximum + 1)];
+        while (true)
+        {
+            var count = await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+            if (count == 0)
+                throw new EndOfStreamException();
+            var newline = Array.IndexOf(buffer, '\n', 0, count);
+            var length = newline >= 0 ? newline : count;
+            if (length > maximum - line.Length)
+                throw new IOException("Invalid message length.");
+            line.Append(buffer, 0, length);
+            if (newline >= 0)
+                return line.ToString().TrimEnd('\r');
+        }
     }
 
     public static string Export(Core.Dictation result) => JsonSerializer.Serialize(new
@@ -56,37 +122,7 @@ internal static class Automation
         screenshots = result.Screenshots, screenshotNote = result.ScreenshotNote, clipboardText = result.ClipboardText
     }, JsonOptions);
 
-    public static bool ValidTarget(string path) =>
-        Path.IsPathFullyQualified(path) && File.Exists(path) &&
-        (Path.GetExtension(path).ToLowerInvariant() is ".exe" or ".ps1");
-
-    public static async Task RunTargetAsync(string path, string data)
-    {
-        if (!ValidTarget(path))
-            throw new InvalidOperationException(Core.T.Get("BadAutomationTarget"));
-
-        var isScript = Path.GetExtension(path).Equals(".ps1", StringComparison.OrdinalIgnoreCase);
-        var info = new ProcessStartInfo
-        {
-            WorkingDirectory = Path.GetDirectoryName(path)!,
-            FileName = isScript
-                ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe") : path,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardInput = true,
-            StandardInputEncoding = new UTF8Encoding(false)
-        };
-        if (isScript)
-        {
-            info.ArgumentList.Add("-NoProfile");
-            info.ArgumentList.Add("-NonInteractive");
-            info.ArgumentList.Add("-File");
-            info.ArgumentList.Add(path);
-        }
-
-        using var process = Process.Start(info) ?? throw new InvalidOperationException(Core.T.Get("BadAutomationTarget"));
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        await process.StandardInput.WriteAsync(data.AsMemory(), timeout.Token);
-        process.StandardInput.Close();
-    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetNamedPipeClientSessionId(SafePipeHandle pipe, out uint sessionId);
 }

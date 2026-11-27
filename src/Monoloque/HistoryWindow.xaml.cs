@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
+using Monoloque.Windows;
 using Monoloque.Core;
 
 namespace Monoloque;
@@ -16,6 +18,7 @@ public partial class HistoryWindow : Window
         this.clear = clear;
         InitializeComponent();
         SetEntries(entries);
+        SourceInitialized += (_, _) => Desktop.ProtectFromCapture(new WindowInteropHelper(this).Handle);
         Loaded += (_, _) => Entries.Focus();
     }
 
@@ -57,7 +60,7 @@ public partial class HistoryWindow : Window
         if (await copy(Entries.SelectedIndex))
             Close();
         else
-            Status.Text = T.Get("ClipboardError");
+            Status.Text = Desktop.ClipboardError;
     }
 
     private sealed record HistoryItem(string Caption, string Text, FlowDirection Direction);
