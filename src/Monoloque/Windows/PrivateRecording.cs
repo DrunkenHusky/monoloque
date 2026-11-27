@@ -152,6 +152,7 @@ internal sealed class PrivateRecording : IDisposable
         private int available;
         private long sequence;
         private long position;
+        private readonly long authenticatedLength;
         public override WaveFormat WaveFormat { get; }
         public override bool CanSeek => false;
         public override long Position { get => position; set => throw new NotSupportedException(); }
@@ -164,7 +165,7 @@ internal sealed class PrivateRecording : IDisposable
             long start = file.Position;
             long bytes = file.Length - start;
             long complete = bytes / FrameSize;
-            Length = complete * BlockSize;
+            authenticatedLength = complete * BlockSize;
             long tail = bytes % FrameSize;
             if (tail >= sizeof(int))
             {
@@ -175,8 +176,13 @@ internal sealed class PrivateRecording : IDisposable
                 if (count <= 0 || count > BlockSize)
                     throw new InvalidDataException("Invalid recording block.");
                 if (tail == sizeof(int) + count + TagSize)
-                    Length += count;
+                    authenticatedLength += count;
             }
+            if (format.BlockAlign <= 0)
+                throw new InvalidDataException("Invalid audio block alignment.");
+            // An interrupted capture may end between samples, e.g. six-byte stereo
+            // frames in 24-bit PCM. Authenticate the entire block, expose whole frames.
+            Length = authenticatedLength - authenticatedLength % format.BlockAlign;
             file.Position = start;
             cipher = new AesGcm(key, TagSize);
         }
@@ -188,7 +194,7 @@ internal sealed class PrivateRecording : IDisposable
             {
                 if (used == available)
                     ReadFrame();
-                int take = Math.Min(available - used, remaining.Length);
+                int take = (int)Math.Min(Length - position, Math.Min(available - used, remaining.Length));
                 plaintext.AsSpan(used, take).CopyTo(remaining);
                 remaining = remaining[take..];
                 used += take;
@@ -202,7 +208,7 @@ internal sealed class PrivateRecording : IDisposable
             Span<byte> size = stackalloc byte[sizeof(int)];
             source.ReadExactly(size);
             available = BinaryPrimitives.ReadInt32LittleEndian(size);
-            if (available != Math.Min(BlockSize, Length - position))
+            if (available != Math.Min(BlockSize, authenticatedLength - position))
                 throw new InvalidDataException("Invalid recording block.");
             var ciphertextBlock = ciphertext.AsSpan(0, available);
             source.ReadExactly(ciphertextBlock);

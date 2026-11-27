@@ -261,6 +261,20 @@ internal static class SmokeTest
             writer.Write(new byte[format.AverageBytesPerSecond], 0, format.AverageBytesPerSecond);
         Check(!AudioFiles.Segment(path, Path.Combine(root, "silent-work"), CancellationToken.None).Any(),
             "Silence does not create an inference segment");
+
+        File.Delete(path);
+        var pcm24 = new WaveFormat(44100, 24, 2);
+        const int alignedBytes = 65538;
+        using (var output = new PrivateRecording(path, pcm24))
+            output.Write(audio, 0, alignedBytes);
+        using (var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite))
+            file.SetLength(file.Length - 1);
+        using var restored = PrivateRecording.Open(path);
+        var restoredAudio = new byte[alignedBytes];
+        var read = restored.Read(restoredAudio, 0, restoredAudio.Length);
+        Check(read == 65532 && restored.Length == read && restored.Read(restoredAudio, 0, 1) == 0 &&
+              restoredAudio.AsSpan(0, read).SequenceEqual(audio.AsSpan(0, read)),
+              "Interrupted 24-bit stereo capture returns only complete sample frames");
     }
 
     private static async Task VerifyAcceleratorFallback()

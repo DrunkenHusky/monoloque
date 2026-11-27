@@ -167,7 +167,7 @@ internal static class AudioFiles
         IWaveProvider audio = resampled is null ? reader : resampled;
         var buffer = new byte[28 * format.AverageBytesPerSecond];
         var used = 0;
-        var file = Path.Combine(work, "segment.wav");
+        var file = Path.Combine(work, $"segment-{Guid.NewGuid():N}.wav");
 
         while (true)
         {
@@ -186,7 +186,8 @@ internal static class AudioFiles
                 // removes it when inference fails, the user cancels, or enumeration ends early.
                 try
                 {
-                    using (var writer = new WaveFileWriter(file, format))
+                    using (var output = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    using (var writer = new WaveFileWriter(output, format))
                         writer.Write(buffer, 0, end);
                     yield return file;
                 }
