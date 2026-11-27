@@ -164,6 +164,32 @@ jobs:
           if (Test-Path $report) { Get-Content $report }
           if ($test.ExitCode -or !(Test-Path $report)) { throw "Offline model test failed ($($test.ExitCode))" }
 
+      - name: Exercise the packaged Whisper decoder with a real question
+        if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $setup = Start-Process (Join-Path $dir 'Monoloque.ModelSetup.exe') -ArgumentList '--prepare-ryzen' -Wait -PassThru
+          if ($setup.ExitCode) { throw 'Pinned AMD model download failed' }
+          $cache = Join-Path $env:LOCALAPPDATA 'Monoloque/amd-whisper'
+          $work = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/whisper-question").FullName
+          $voice = New-Object -ComObject SAPI.SpVoice
+          $stream = New-Object -ComObject SAPI.SpFileStream
+          $stream.Format.Type = 18 # 16 kHz, mono, PCM16
+          $stream.Open("$work/question.wav", 3)
+          $voice.AudioOutputStream = $stream
+          [void]$voice.Speak('Hey, can you tell me something about yourself?')
+          $stream.Close()
+          Push-Location $work
+          try {
+            # Hosted runners do not have a Ryzen NPU. Exercise the same quantized decoder explicitly on CPU.
+            & "$dir/engines/vulkan/whisper-cli.exe" -ng -m "$cache/ggml-small-q5_1.bin" -f question.wav -l en -nt -otxt -of question -bs 1 -bo 1
+            if ($LASTEXITCODE) { throw 'Packaged decoder failed' }
+            $text = Get-Content question.txt -Raw
+            if ($text -notmatch 'tell me something about yourself') { throw "Question transcription failed ($text)" }
+            Write-Host "PASS packaged Whisper, spoken question preserved ($text)"
+          } finally { Pop-Location }
+
       - name: Render UI previews from the installed application
         if: matrix.arch == 'x64'
         shell: pwsh

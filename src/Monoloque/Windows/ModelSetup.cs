@@ -18,7 +18,7 @@ internal static class ModelSetup
     // This entry point receives no recordings, preferences, cache paths or other input from the UI.
     public static async Task<int> RunHostAsync(string[] args)
     {
-        if (!IsHelperProcess || args is not ["--prepare"])
+        if (!IsHelperProcess || args is not ["--prepare" or "--prepare-ryzen"])
             return 2;
 
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
@@ -45,8 +45,10 @@ internal static class ModelSetup
                 }
             }
 
-            if (RyzenSpeech.IsRyzenAi)
+            if (args is ["--prepare-ryzen"] || RyzenSpeech.IsRyzenAi)
                 await RyzenModelSetup.PrepareAsync(root, Report, CancellationToken.None);
+            if (args is ["--prepare-ryzen"])
+                return 0;
             var label = await local.PrepareAsync(includeText: true, Report, CancellationToken.None);
             Console.WriteLine(ReadyPrefix + SafeLine(RyzenSpeech.IsRyzenAi ? "AMD Whisper · " + label : label));
             return 0;

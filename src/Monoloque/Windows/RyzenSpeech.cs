@@ -38,11 +38,14 @@ internal sealed class RyzenSpeech(string root)
                 progress(T.Format("ProgressLoad", label));
                 try
                 {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    timeout.CancelAfter(TimeSpan.FromMinutes(2));
                     var text = await RunAsync(exe, model, wave, language, backend, () =>
-                        progress(T.Format("ProgressSpeech", label, index)), token);
+                        progress(T.Format("ProgressSpeech", label, index)), timeout.Token);
                     if (text is not null)
                         return (text, label);
                 }
+                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 catch (Win32Exception) when (!token.IsCancellationRequested) { }
                 FallbackReason ??= T.Get("RyzenUnavailable");
             }

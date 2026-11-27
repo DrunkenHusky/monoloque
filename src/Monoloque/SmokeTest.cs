@@ -123,6 +123,11 @@ internal static class SmokeTest
             var joined = TextProcessing.TransformAsync(longText, "German", (_, part) => Task.FromResult(part))
                 .GetAwaiter().GetResult();
             Check(joined == longText, "Chunk boundaries preserve paragraphs and unspaced writing systems");
+            Check(RyzenSpeech.IsActive("npu", "whisper_init_state: Vitis AI encoder model loaded") &&
+                !RyzenSpeech.IsActive("npu", "whisper_init_state: failed to load Vitis AI model") &&
+                RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: using Vulkan0 backend") &&
+                !RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: failed to initialize Vulkan0 backend"),
+                "Hardware labels require a runtime confirmation");
             VerifyAcceleratorFallback().GetAwaiter().GetResult();
             VerifySetupHost(root);
             VerifyHotkeys();
@@ -179,6 +184,9 @@ internal static class SmokeTest
             File.AppendAllLines(report, [FormattableString.Invariant(
                 $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
             VerifyInstalledImport(local, sample);
+            Check(local.LoadedModels == 0, "Completed dictation releases its model handles");
+            using var process = Process.GetCurrentProcess();
+            File.AppendAllLines(report, [$"PASS released models | process working set {process.WorkingSet64 / 1048576} MiB | peak {process.PeakWorkingSet64 / 1048576} MiB"]);
             File.AppendAllLines(report, ["PASS installed panel imported real media, displayed the transcript and cleared its temporary files"]);
             return 0;
         }

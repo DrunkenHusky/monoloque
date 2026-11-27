@@ -12,6 +12,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     private readonly Dictionary<string, IModel> loaded = new();
     private readonly HashSet<string> failedVariants = [];
     private readonly SemaphoreSlim modelGate = new(1);
+    internal int LoadedModels => loaded.Count;
     private string SpeechPrepared => Path.Combine(dataFolder, "whisper-prepared");
 
     public async Task<string> PrepareAsync(bool includeText, Action<string> progress, CancellationToken token)
