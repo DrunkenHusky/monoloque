@@ -193,6 +193,8 @@ internal static class SmokeTest
                 VerifyInstalledImport(local, question, "de", "über dich");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
             }
+            var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
+            File.AppendAllLines(report, ["PASS offline setup probe | " + probe]);
             Check(local.LoadedModels == 0, "Completed dictation releases its model handles");
             using var process = Process.GetCurrentProcess();
             File.AppendAllLines(report, [$"PASS released models | process working set {process.WorkingSet64 / 1048576} MiB | peak {process.PeakWorkingSet64 / 1048576} MiB"]);

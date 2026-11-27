@@ -490,7 +490,9 @@ public partial class Panel : Window
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
                 var label = await ModelSetup.PrepareAsync(progress, token);
-                detail = T.Format("Prepared", label);
+                detail = RyzenSpeech.IsRyzenAi
+                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token), token)
+                    : T.Format("Prepared", label);
             });
         }
         catch (Exception error)

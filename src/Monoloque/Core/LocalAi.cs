@@ -99,6 +99,31 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         finally { modelGate.Release(); }
     }
 
+    public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token)
+    {
+        var folder = Path.Combine(dataFolder, $"processing-{Guid.NewGuid():N}");
+        if (!LocalPath.IsLocal(folder)) throw new IOException(T.Get("LocalDataRequired"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            var file = Path.Combine(folder, "probe.wav");
+            using (var sample = typeof(LocalAi).Assembly.GetManifestResourceStream("Monoloque.SpeechCheck.wav")!)
+            using (var output = File.Create(file))
+                await sample.CopyToAsync(output, token);
+            var start = System.Diagnostics.Stopwatch.StartNew();
+            var result = await TranscribeAsync([file], "de", progress, token);
+            if (!result.Text.Contains("dich", StringComparison.OrdinalIgnoreCase) ||
+                !result.Text.Contains("erzähl", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(T.Get("SpeechCheckFailed"));
+            return T.Format("SpeechCheckPassed", result.Engine, start.Elapsed.TotalSeconds);
+        }
+        finally
+        {
+            await ReleaseModelsAsync(CancellationToken.None);
+            DraftStore.TryDeleteWork(folder);
+        }
+    }
+
     public async Task<(string Text, string Engine)> TranscribeAsync(
         IEnumerable<string> files, string language, Action<string> progress, CancellationToken token)
     {

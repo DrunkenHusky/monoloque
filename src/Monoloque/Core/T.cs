@@ -58,6 +58,8 @@ internal static class T
         ["FirewallRequired"] = ("Netzwerksperre für Monoloque fehlt. Aktiviere die Windows-Firewall für alle Profile und führe den Installer zur Reparatur aus.", "Monoloque’s network protection is unavailable. Enable Windows Firewall for all profiles and run the installer to repair the app rule."),
         ["LocalModelUnavailable"] = ("Das lokale Modell {0} ist nicht verfügbar. Öffne die Einstellungen und wähle „Lokale Modelle vorbereiten“.", "Local model {0} is unavailable. Open Settings and choose “Set up local models”."),
         ["ModelOutputError"] = ("Das lokale Modell lieferte kein vollständiges Ergebnis.", "The local model did not return a complete result."),
+        ["SpeechCheckPassed"] = ("{0} · Diktattest bestanden ({1:F1} s)", "{0} · dictation test passed ({1:F1} s)"),
+        ["SpeechCheckFailed"] = ("Der lokale Diktattest konnte die mitgelieferte Sprachprobe nicht erkennen.", "The local dictation test could not recognize the bundled speech sample."),
         ["CopyOriginal"] = ("Originaldiktat kopieren", "Copy original dictation"),
         ["RyzenSetup"] = ("AMD-Modelle in den Einstellungen vorbereiten", "Set up the AMD models in Settings"),
         ["RyzenUnavailable"] = ("AMD-Beschleuniger nicht verfügbar · Treiber prüfen", "AMD accelerator unavailable · check drivers"),
