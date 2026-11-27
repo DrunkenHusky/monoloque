@@ -78,6 +78,11 @@ jobs:
           dotnet publish $project --no-restore -c Release -r "win-$env:ARCH" --self-contained true `
             -p:ContinuousIntegrationBuild=true "-p:Version=$env:VERSION" -o artifacts/app
 
+      - name: Package pinned Ryzen AI and Vulkan speech runtimes
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./packaging/whisper.ps1 -PublishPath artifacts/app
+
       - name: Build Inno Setup installer
         shell: pwsh
         env:
@@ -114,6 +119,15 @@ jobs:
           $rule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -PolicyStore ActiveStore
           if (@($rule).Count -ne 1 -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Outbound') {
             throw 'Installer did not create the expected outbound firewall rule'
+          }
+          if ($env:ARCH -eq 'x64') {
+            foreach ($backend in 'npu', 'vulkan') {
+              $worker = Join-Path $dir "engines\$backend\whisper-cli.exe"
+              $workerRule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($worker)"
+              if ($workerRule.Action -ne 'Block' -or $workerRule.Direction -ne 'Outbound') { throw "Missing protection for $backend" }
+              & $worker --help
+              if ($LASTEXITCODE) { throw "$backend runtime failed to start" }
+            }
           }
           Disable-NetFirewallRule -DisplayName "Monoloque Offline ($binary)"
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
@@ -172,6 +186,15 @@ jobs:
           $binary = Join-Path $dir 'Monoloque.exe'
           if ((Test-Path $binary) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -ErrorAction SilentlyContinue)) {
             throw 'Uninstall left the executable or its firewall rule behind'
+          }
+
+          if ($env:ARCH -eq 'x64') {
+            foreach ($backend in 'npu', 'vulkan') {
+              $worker = Join-Path $dir "engines\$backend\whisper-cli.exe"
+              if ((Test-Path $worker) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($worker)" -ErrorAction SilentlyContinue)) {
+                throw "Uninstall left $backend or its firewall rule behind"
+              }
+            }
           }
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

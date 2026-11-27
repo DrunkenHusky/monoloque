@@ -45,8 +45,10 @@ internal static class ModelSetup
                 }
             }
 
+            if (RyzenSpeech.IsRyzenAi)
+                await RyzenModelSetup.PrepareAsync(root, Report, CancellationToken.None);
             var label = await local.PrepareAsync(includeText: true, Report, CancellationToken.None);
-            Console.WriteLine(ReadyPrefix + SafeLine(label));
+            Console.WriteLine(ReadyPrefix + SafeLine(RyzenSpeech.IsRyzenAi ? "AMD Whisper · " + label : label));
             return 0;
         }
         catch (Exception)

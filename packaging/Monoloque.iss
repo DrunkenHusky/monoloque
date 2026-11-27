@@ -47,8 +47,8 @@ Filename: "{app}\Monoloque.exe"; Description: "{cm:LaunchProgram,Monoloque}"; Fl
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Monoloque"; Flags: uninsdeletevalue
 
 [Messages]
-german.ReadyLabel1=Monoloque wird für dein Windows-Konto installiert. Windows fragt nach Administratorrechten, um ausgehende Netzwerkverbindungen von Monoloque.exe zu sperren.
-english.ReadyLabel1=Monoloque installs for your Windows account. Windows requests administrator approval to block outbound network connections from Monoloque.exe.
+german.ReadyLabel1=Monoloque wird für dein Windows-Konto installiert. Windows fragt nach Administratorrechten, um ausgehende Netzwerkverbindungen der Diktierprozesse zu sperren.
+english.ReadyLabel1=Monoloque installs for your Windows account. Windows requests administrator approval to block outbound network connections from the dictation processes.
 
 [CustomMessages]
 german.FirewallError=Die Windows-Firewallregel für Monoloque konnte nicht eingerichtet werden. Prüfe den Windows-Firewalldienst und bestätige die Administratorabfrage.
@@ -57,12 +57,24 @@ german.FirewallRemoveError=Die Firewallregel für die entfernte Monoloque.exe is
 english.FirewallRemoveError=The firewall rule for the removed Monoloque.exe remains in place. You can remove it in Windows Defender Firewall with Advanced Security.
 
 [Code]
+#if Arch == "arm64"
+  #define LastRule 0
+#else
+  #define LastRule 2
+#endif
+
 var
-  RemoveRuleOnFailure: Boolean;
+  CurrentRule: Integer;
+  RemoveRuleOnFailure: array[0..{#LastRule}] of Boolean;
 
 function AppPath: String;
 begin
-  Result := ExpandConstant('{app}\Monoloque.exe');
+  case CurrentRule of
+    1: Result := ExpandConstant('{app}\engines\npu\whisper-cli.exe');
+    2: Result := ExpandConstant('{app}\engines\vulkan\whisper-cli.exe');
+  else
+    Result := ExpandConstant('{app}\Monoloque.exe');
+  end;
 end;
 
 function RuleName: String;
@@ -124,7 +136,7 @@ begin
     Log(Format('Windows Firewall configuration failed (%d).', [Code]));
 end;
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function PrepareRule: String;
 var
   Existed: Boolean;
 begin
@@ -137,25 +149,50 @@ begin
   end;
   Existed := FileExists(AppPath);
   if ConfigureRule('add') then begin
-    RemoveRuleOnFailure := not Existed;
+    RemoveRuleOnFailure[CurrentRule] := RemoveRuleOnFailure[CurrentRule] or (not Existed);
     if HasRule(True) then Exit;
   end;
   Result := CustomMessage('FirewallError');
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  I: Integer;
 begin
-  if CurStep = ssPostInstall then RemoveRuleOnFailure := False;
+  for I := 0 to {#LastRule} do begin
+    CurrentRule := I;
+    Result := PrepareRule;
+    if Result <> '' then Exit;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  I: Integer;
+begin
+  if CurStep = ssPostInstall then
+    for I := 0 to {#LastRule} do RemoveRuleOnFailure[I] := False;
 end;
 
 procedure DeinitializeSetup;
+var
+  I: Integer;
 begin
-  if RemoveRuleOnFailure then ConfigureRule('delete');
+  for I := 0 to {#LastRule} do begin
+    CurrentRule := I;
+    if RemoveRuleOnFailure[I] then ConfigureRule('delete');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  I: Integer;
 begin
-  if (CurUninstallStep = usPostUninstall) and HasRule(False) then
-    if not ConfigureRule('delete') then
-      SuppressibleMsgBox(CustomMessage('FirewallRemoveError'), mbInformation, MB_OK, IDOK);
+  if CurUninstallStep <> usPostUninstall then Exit;
+  for I := 0 to {#LastRule} do begin
+    CurrentRule := I;
+    if HasRule(False) then
+      if not ConfigureRule('delete') then
+        SuppressibleMsgBox(CustomMessage('FirewallRemoveError'), mbInformation, MB_OK, IDOK);
+  end;
 end;

@@ -10,7 +10,7 @@
 
 ## Loslegen
 
-1. Lade den passenden Installer herunter. **x64** ist für Intel- und AMD-PCs, **ARM64** für Windows-PCs mit ARM-Prozessor. Monoloque benötigt Windows 11 ab Version 24H2. Die Installer sind unsigniert. Die zugehörigen SHA-256-Prüfsummen stehen beim Release. Bei der Installation fragt Windows nach Administratorrechten, um ausgehende Verbindungen für `Monoloque.exe` zu sperren. Die App selbst läuft mit deinem Windows-Konto.
+1. Lade den passenden Installer herunter. **x64** ist für Intel- und AMD-PCs, **ARM64** für Windows-PCs mit ARM-Prozessor. Monoloque benötigt Windows 11 ab Version 24H2. Die Installer sind unsigniert. Die zugehörigen SHA-256-Prüfsummen stehen beim Release. Bei der Installation fragt Windows nach Administratorrechten, um ausgehende Verbindungen für die Diktierprozesse zu sperren. Die App selbst läuft mit deinem Windows-Konto.
 2. Öffne Monoloque und gehe für die Einrichtung zu **Einstellungen → Aufnahme → Lokale Modelle vorbereiten**. Dabei lädt ein separates Hilfsprogramm die Modelle und passenden Hardwarekomponenten herunter. Danach kannst du die Internetverbindung trennen.
 3. Drücke **Strg+Alt+Leertaste**, erteile die Freigaben und sprich. Beim erneuten Drücken beginnt die Transkription. Das Ergebnis bleibt im Panel und kann auf Wunsch automatisch in die Zwischenablage.
 
@@ -35,21 +35,23 @@ Die Aufnahmen zeigen die Windows-App mit Beispieldaten.
 
 | Aufnahme | Verarbeitung | Fertiges Diktat |
 | --- | --- | --- |
-| [![Live-Pegel und Aufnahmedauer](docs/images/aufnahme.png)](docs/images/aufnahme.png) | [![Fortschrittsanzeige beim Glätten](docs/images/verarbeitung.png)](docs/images/verarbeitung.png) | [![Fertiges Diktat mit Kopierfunktion](docs/images/diktat.png)](docs/images/diktat.png) |
+| [![Live-Pegel und Aufnahmedauer](docs/images/aufnahme.png)](docs/images/aufnahme.png) | [![Fortschrittsanzeige bei der Spracherkennung](docs/images/verarbeitung.png)](docs/images/verarbeitung.png) | [![Fertiges Diktat mit Kopierfunktion](docs/images/diktat.png)](docs/images/diktat.png) |
 
 [Zwischenablageverlauf ansehen](docs/images/verlauf.png)
 
 ## Was Monoloque kann
 
 - **Aufnehmen und transkribieren.** Der Live-Pegel zeigt eingehenden Ton. Bei längeren Aufnahmen und importierten Dateien arbeitet sich Monoloque in kurzen Abschnitten durch das Audio. Audios und Videos lassen sich ins Panel ziehen oder über den Dateiauswahldialog öffnen. Wähle Medien auf einem lokalen Laufwerk außerhalb registrierter Synchronisationsordner. Unterstützte Formate hängen von den Windows-Mediencodecs ab. Fehlgeschlagene Diktate kannst du aus dem Panel erneut versuchen, auch nach einem Neustart.
-- **Diktat glätten und übersetzen.** Optional entfernt Monoloque Füllwörter wie „äh“, „ähh“ und „ähm“, glättet Wiederholungen und setzt Satzzeichen und Absätze. Übersetzung erfolgt anschließend lokal in die eingestellte Zielsprache. Ein Klick auf die Zielsprache im Panel überspringt sie für das jeweilige Diktat. Bei einem Fehler bleibt dir der Text in der Originalsprache erhalten.
+- **Diktat glätten und übersetzen.** Optional entfernt Monoloque Fülllaute wie „äh“, „ähh“ und „ähm“ direkt aus dem erkannten Text. Satzzeichen stammen aus der Spracherkennung. Übersetzung erfolgt anschließend lokal in die eingestellte Zielsprache. Ein Klick auf die Zielsprache im Panel überspringt sie für das jeweilige Diktat. Bei einem Fehler bleibt dir der Text in der Originalsprache erhalten.
 - **Kontext anhängen.** Die Kamera fügt den Bildschirm unter dem Mauszeiger als PNG an. Der Text enthält die Dateipfade und kann eine eigene Notiz enthalten. Nach dem Diktat kannst du die Screenshots als Dateiliste in die Zwischenablage kopieren. Optional sammelt die App während der Aufnahme Windows-Screenshots sowie kopierte Texte, Links oder Dateipfade.
 - **Frühere Diktate wiederfinden.** Der Verlauf enthält die letzten zehn fertigen Diktate der laufenden Sitzung. Öffne ihn mit **Strg+Alt+V** und kopiere einen Eintrag erneut per Enter oder Doppelklick.
 - **Weitere Apps anbinden.** Die lokale Schnittstelle bietet die Aktionen `start`, `stop`, `screenshot` und `send`. Ein lokaler Desktop-Flow kann das fertige Diktat als JSON abholen. Im Panel kannst du es als lokale Datei speichern.
 
 ## Lokale Modelle und Freigaben
 
-**Whisper Small** erkennt Sprache. **Qwen2.5-1.5B-Instruct** glättet und übersetzt. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Die Einrichtung hält für jede verfügbare Geräteklasse eine Variante als lokale Reserve bereit. Das benötigt zusätzlichen Speicherplatz. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
+**Whisper Small** erkennt Sprache. **Qwen2.5-1.5B-Instruct** wird bei gewählter Übersetzung geladen. Nach jedem Diktat gibt Monoloque die geladenen Modelle frei. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Die Einrichtung hält für jede verfügbare Geräteklasse eine Variante als lokale Reserve bereit. Das benötigt zusätzlichen Speicherplatz. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
+
+**AMD Ryzen AI unter Windows x64.** Führe nach einem Update von 0.2.0 einmal **Lokale Modelle vorbereiten** aus. Die Einrichtung lädt für Ryzen AI zusätzlich rund 313 MB für Whisper Small in 5-Bit-Quantisierung und den AMD-Encoder. Bei einem Diktat versucht Monoloque zuerst den NPU-Encoder. Der Decoder läuft dabei auf der CPU. Falls der NPU-Lauf scheitert, versucht Monoloque Vulkan auf der GPU und anschließend die lokal eingerichteten Foundry-Modelle. Das Gerät steht im fertigen Diktat unter dem Status. Den vollständigen Eintrag siehst du, wenn du den Mauszeiger darüber hältst. Für die NPU und Radeon-Grafik werden funktionierende Windows-Treiber benötigt. [AMD-Sprachmodell](https://huggingface.co/amd/whisper-small-onnx-npu) · [Windows-Laufzeit](https://github.com/lemonade-sdk/whisper.cpp-rocm/releases/tag/v1.8.4)
 
 - Monoloque fragt vor der Nutzung des Mikrofons, der Bildschirmaufnahme und dem automatischen Kopieren nach. Das Lesen kopierter Inhalte ist getrennt und optional. In den Einstellungen kannst du die Freigaben ändern. Die Windows-Einstellung **Desktop-Apps den Zugriff auf das Mikrofon erlauben** muss aktiv sein. [Windows-Mikrofonberechtigungen](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows)
 - **Netzwerk.** Die Windows-Firewall sperrt ausgehende Verbindungen für den Diktierprozess. Monoloque prüft die Sperre vor der Inferenz. Für die Ersteinrichtung hat das Hilfsprogramm `Monoloque.ModelSetup.exe` Netzwerkzugriff. Es erhält ausschließlich den Auftrag zur Modellvorbereitung. Mikrofonaufnahmen, Transkripte, Notizen und Bilder werden in der App verarbeitet. Auf verwalteten PCs müssen die Firewallprofile aktiv sein und die Geräterichtlinie die anwendungsspezifische Sperre zulassen.
@@ -74,7 +76,7 @@ Start-Process $app -ArgumentList "--action send --output `"$ziel`"" -Wait
 
 ## Builds und Versionen
 
-Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Er installiert und prüft die App jeweils auf einem Windows-Runner der passenden Architektur. Ein Tag wie `v0.2.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
+Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Er installiert und prüft die App jeweils auf einem Windows-Runner der passenden Architektur. Ein Tag wie `v0.3.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
 
 ```powershell
 dotnet restore Monoloque.sln --locked-mode

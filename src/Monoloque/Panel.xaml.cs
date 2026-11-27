@@ -43,7 +43,6 @@ public partial class Panel : Window
     private uint clipboardSequence;
     private string ScreenshotFolder => preferences.ScreenshotFolder.Length > 0 ? preferences.ScreenshotFolder :
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque", "Screenshots");
-    private Task? warmSpeech;
     private string? lastCleanupFolder;
     private DateTime nextScreenshotCleanup;
     private CancellationTokenSource? cleanupCancellation;
@@ -124,8 +123,8 @@ public partial class Panel : Window
         detail = phase switch
         {
             Phase.Recording => "Bildschirm und kopierten Link angehängt",
-            Phase.Busy => "Qwen / NPU · Transkript glätten …",
-            _ => "Whisper / GPU · Qwen / NPU · Mit Strg+V einfügen"
+            Phase.Busy => "Whisper · Spracherkennung …",
+            _ => "Whisper / GPU · Mit Strg+V einfügen"
         };
         statusOverride = phase == Phase.Ready ? T.Get("Done") : null;
         Render();
@@ -265,8 +264,6 @@ public partial class Panel : Window
             Desktop.Sound(preferences.Sounds);
             Render();
             _ = ObserveMicrophoneAsync(input);
-            if (warmSpeech is not { IsCompleted: false })
-                warmSpeech = Task.Run(() => local.WarmSpeechAsync(lifetime.Token));
             return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or InvalidOperationException or
@@ -491,9 +488,7 @@ public partial class Panel : Window
         {
             await RunWorkAsync(async (progress, token) =>
             {
-                if (warmSpeech is not null)
-                    await warmSpeech.WaitAsync(token);
-                await Task.Run(() => local.ReleaseForSetupAsync(token), token);
+                await Task.Run(() => local.ReleaseModelsAsync(token), token);
                 var label = await ModelSetup.PrepareAsync(progress, token);
                 detail = T.Format("Prepared", label);
             });
@@ -1212,11 +1207,6 @@ public partial class Panel : Window
         tray.Visible = false;
         tray.ContextMenuStrip?.Dispose();
         tray.Dispose();
-        if (warmSpeech is not null)
-        {
-            try { await warmSpeech; }
-            catch (Exception) { }
-        }
         local.Dispose();
         lifetime.Dispose();
         Close();

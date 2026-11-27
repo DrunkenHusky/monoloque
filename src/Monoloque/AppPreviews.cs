@@ -28,7 +28,7 @@ internal static class AppPreviews
             foreach (var state in new[] { "aufnahme", "verarbeitung", "diktat" })
             {
                 panel.ShowPreview(state);
-                Render(panel, 432, double.PositiveInfinity, Path.Combine(output, state + ".png"));
+                Render(panel, panel.Width, double.PositiveInfinity, Path.Combine(output, state + ".png"));
             }
 
             var history = new HistoryWindow(Examples, _ => Task.FromResult(false), () => { });
@@ -52,7 +52,7 @@ internal static class AppPreviews
         var content = (FrameworkElement)window.Content;
         content.Measure(new Size(width, maxHeight));
         var height = double.IsPositiveInfinity(maxHeight) ? Math.Ceiling(content.DesiredSize.Height) : maxHeight;
-        if (height < 100)
+        if (height < 60)
             throw new InvalidOperationException("Preview window did not render.");
         content.Arrange(new Rect(0, 0, width, height));
         content.UpdateLayout();

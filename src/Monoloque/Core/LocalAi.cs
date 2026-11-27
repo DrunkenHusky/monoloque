@@ -76,7 +76,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         return preferred ?? throw new InvalidOperationException(T.Format("LocalModelUnavailable", alias), failure);
     }
 
-    public async Task ReleaseForSetupAsync(CancellationToken token)
+    public async Task ReleaseModelsAsync(CancellationToken token)
     {
         // Let the setup process probe the preferred accelerator without competing
         // with a loaded fallback. The next dictation re-evaluates the prepared cache.
@@ -86,27 +86,16 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             foreach (var alias in loaded.Keys.ToArray())
             {
                 token.ThrowIfCancellationRequested();
-                await loaded[alias].UnloadAsync(token);
-                loaded.Remove(alias);
+                try
+                {
+                    await loaded[alias].UnloadAsync(token);
+                    loaded.Remove(alias);
+                }
+                catch (FoundryLocalException) { token.ThrowIfCancellationRequested(); }
             }
             failedVariants.Clear();
         }
         finally { modelGate.Release(); }
-    }
-
-    public async Task WarmSpeechAsync(CancellationToken token)
-    {
-        if (!LocalPath.IsLocal(SpeechPrepared) || !File.Exists(SpeechPrepared))
-            return;
-        try
-        {
-            OfflinePolicy.RequireProtection();
-            await GetCachedModelAsync(SpeechModel, _ => { }, token);
-        }
-        catch (Exception error) when (error is FoundryLocalException or InvalidOperationException or OperationCanceledException or IOException)
-        {
-            // A foreground request retries after warm-up and can show recovery instructions.
-        }
     }
 
     public async Task<(string Text, string Engine)> TranscribeAsync(
@@ -115,12 +104,14 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         OfflinePolicy.RequireProtection();
         var parts = new List<string>();
         var engines = new List<string>();
+        var native = RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder) : null;
         var index = 0;
         foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
             index++;
-            var part = await UseModelAsync(SpeechModel, progress, token, async model =>
+            var accelerated = native is null ? null : await native.TryAsync(file, language, index, progress, token);
+            var part = accelerated ?? await UseModelAsync(SpeechModel, progress, token, async model =>
             {
                 var client = await model.GetAudioClientAsync(token);
                 client.Settings.Language = string.IsNullOrEmpty(language) ? null : Language.SpeechCode(language);
@@ -136,11 +127,12 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
         if (parts.Count == 0)
             throw new InvalidDataException(T.Get("NoSpeech"));
-        return (string.Join(" ", parts), string.Join(" / ", engines));
+        var engineLabel = string.Join(" / ", engines);
+        return (string.Join(" ", parts), native?.FallbackReason is { } reason ? engineLabel + " · " + reason : engineLabel);
     }
 
     public async Task<(string Text, string Engine)> TransformAsync(
-        string text, string? target, Action<string> progress, CancellationToken token)
+        string text, string target, Action<string> progress, CancellationToken token)
     {
         OfflinePolicy.RequireProtection();
         string engine = "";
@@ -148,7 +140,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             UseModelAsync(TextModel, progress, token, async model =>
             {
                 engine = Label(model);
-                progress(T.Format(target is null ? "ProgressPolish" : "ProgressTranslate", engine));
+                progress(T.Format("ProgressTranslate", engine));
                 var client = await model.GetChatClientAsync(token);
                 client.Settings.Temperature = 0.15f;
                 client.Settings.MaxTokens = 768;

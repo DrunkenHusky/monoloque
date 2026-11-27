@@ -25,7 +25,8 @@ internal static class SmokeTest
             settings.Show();
             panel.UpdateLayout();
             settings.UpdateLayout();
-            Check(((FrameworkElement)panel.Content).ActualWidth >= 400 &&
+            Check(((FrameworkElement)panel.Content).ActualWidth is >= 280 and <= 288 &&
+                ((FrameworkElement)panel.Content).ActualHeight <= 100 &&
                 ((FrameworkElement)settings.Content).ActualHeight >= 400, "WPF layout on an initialized desktop window");
             VerifyClipboardPrivacy(panel, root);
             settings.Close();
@@ -113,11 +114,13 @@ internal static class SmokeTest
             var fluent = TextProcessing.RemoveHesitations("Ähh, wir sehen uns äh morgen, ähm ohne Eile.", "de");
             Check(fluent == "wir sehen uns morgen, ohne Eile.", "German hesitation removal");
             Check(TextProcessing.RemoveHesitations("Schreib „ähh“ um zehn.", "de") == "Schreib „ähh“ um zehn.", "Quoted terms and German prepositions");
+            Check(TextProcessing.RemoveHesitations("Hey, ähh kannst du mir etwas erzählen über dich?", "de")
+                == "Hey, kannst du mir etwas erzählen über dich?", "Dictated questions remain questions");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
             var longText = string.Join(" ", Enumerable.Repeat("Das bleibt in einem Absatz.", 35)) +
                 "\r\n\r\n" + string.Concat(Enumerable.Repeat("這是一句話。", 120));
-            var joined = TextProcessing.TransformAsync(longText, null, (_, part) => Task.FromResult(part))
+            var joined = TextProcessing.TransformAsync(longText, "German", (_, part) => Task.FromResult(part))
                 .GetAwaiter().GetResult();
             Check(joined == longText, "Chunk boundaries preserve paragraphs and unspaced writing systems");
             VerifyAcceleratorFallback().GetAwaiter().GetResult();
@@ -191,7 +194,7 @@ internal static class SmokeTest
         var folder = Directory.CreateTempSubdirectory("Monoloque-import-");
         try
         {
-            new DraftStore(folder.FullName).SavePreferences(new Preferences { Language = "en", AutoCopy = "deny" });
+            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = "en", AutoCopy = "deny" });
             var panel = new Panel(folder.FullName, forTests: true, inference: local);
             var frame = new DispatcherFrame();
             var operation = panel.Dispatcher.InvokeAsync(async () =>
