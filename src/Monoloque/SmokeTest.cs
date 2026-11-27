@@ -116,6 +116,8 @@ internal static class SmokeTest
             Check(TextProcessing.RemoveHesitations("Schreib „ähh“ um zehn.", "de") == "Schreib „ähh“ um zehn.", "Quoted terms and German prepositions");
             Check(TextProcessing.RemoveHesitations("Hey, ähh kannst du mir etwas erzählen über dich?", "de")
                 == "Hey, kannst du mir etwas erzählen über dich?", "Dictated questions remain questions");
+            Check(TextProcessing.RemoveHesitations("Ich, ich finde das sehr, sehr gut.", "de") ==
+                "Ich finde das sehr, sehr gut.", "Remove a repeated pronoun and retain intentional emphasis");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
             var longText = string.Join(" ", Enumerable.Repeat("Das bleibt in einem Absatz.", 35)) +
@@ -176,6 +178,7 @@ internal static class SmokeTest
                 File.AppendAllLines(report, [FormattableString.Invariant(
                     $"PASS speech {phase} | {result.Engine} | audio={duration:F2}s elapsed={elapsed:F2}s RTF={elapsed / duration:F3}")]);
             }
+            local.ReleaseModelsAsync(timeout.Token).GetAwaiter().GetResult();
             var translateStarted = Stopwatch.GetTimestamp();
             var translation = local.TransformAsync("Good morning. The meeting starts soon.", "German", Progress, timeout.Token)
                 .GetAwaiter().GetResult();
@@ -183,6 +186,7 @@ internal static class SmokeTest
             Check(translation.Text.Contains("Morgen", StringComparison.OrdinalIgnoreCase), "Real translation");
             File.AppendAllLines(report, [FormattableString.Invariant(
                 $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
+            local.ReleaseModelsAsync(timeout.Token).GetAwaiter().GetResult();
             VerifyInstalledImport(local, sample);
             Check(local.LoadedModels == 0, "Completed dictation releases its model handles");
             using var process = Process.GetCurrentProcess();

@@ -958,6 +958,12 @@ public partial class Panel : Window
             await CopyResultAsync(selected);
     }
 
+    private async void CopyOriginal(object sender, RoutedEventArgs e)
+    {
+        if (Selected is { Original: { } original } selected)
+            await CopyResultAsync(selected with { Text = original });
+    }
+
     private async Task CopyResultAsync(Dictation result)
     {
         var clipboardText = result.ClipboardText;
@@ -1299,6 +1305,7 @@ public partial class Panel : Window
         OpenFileButton.Visibility = Visible(CanStart);
         SendButton.Visibility = Visible(ready && result is not null && preferences.EnableAutomation);
         CopyTextButton.Visibility = Visible(ready && result is not null);
+        OriginalButton.Visibility = Visible(ready && result?.Original is not null);
         CopyImagesButton.Visibility = Visible(ready && result?.Screenshots.Length > 0);
         PreviousButton.Visibility = NextButton.Visibility = Visible(ready && history.Count > 1);
         PreviousButton.IsEnabled = historyIndex < history.Count - 1;

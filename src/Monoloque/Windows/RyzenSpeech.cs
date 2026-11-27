@@ -75,6 +75,11 @@ internal sealed class RyzenSpeech(string root)
             "-l", language.Length == 0 ? "auto" : Language.SpeechCode(language),
             "-bs", "1", "-bo", "1", "-nt", "-otxt", "-of", prefix })
             info.ArgumentList.Add(arg);
+        // AMD's Windows NPU driver installs its XRT userspace runtime here on Ryzen AI PCs.
+        var driver = Path.Combine(Environment.SystemDirectory, "AMD");
+        if (backend == "npu" && Directory.Exists(driver))
+            info.Environment["PATH"] = driver + ";" + info.Environment["PATH"];
+        info.Environment.Remove("GGML_BACKEND_PATH");
         info.Environment.Remove("OVERRIDE_VITISAI_MODEL_PATH");
         info.Environment.Remove("WHISPER_ARG_DEVICE");
         using var process = Process.Start(info) ?? throw new InvalidOperationException(T.Get("RyzenUnavailable"));

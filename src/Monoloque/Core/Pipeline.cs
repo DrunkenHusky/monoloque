@@ -29,7 +29,7 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
                 try { (result, textEngine) = await local.TransformAsync(result, Language.NameOf(draft.TargetLanguage), progress, token); }
                 catch (Exception) when (!token.IsCancellationRequested)
                 {
-                    notice = string.Join(" ", new[] { notice, T.Get("TranslationFailed") }.OfType<string>());
+                    notice = T.Get("TranslationFailed");
                 }
             }
 
@@ -37,7 +37,8 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             return new(result, draft.IncludeContext ? prefs.Context : "",
                 draft.IncludeClipboard ? draft.CopiedItems.ToArray() : [],
                 draft.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray(), prefs.ScreenshotNote,
-                textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice);
+                textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice)
+            { Original = textEngine is null ? null : spoken.Text };
         }
         finally
         {

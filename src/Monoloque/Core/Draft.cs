@@ -54,6 +54,9 @@ internal sealed record Dictation(
     string Text, string Context, string[] CopiedItems, string[] Screenshots, string ScreenshotNote,
     string Engine, string? Notice)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? Original { get; init; }
+
     public DateTimeOffset CreatedAt { get; } = DateTimeOffset.Now;
 
     public string ClipboardText

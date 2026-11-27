@@ -108,6 +108,10 @@
                   ToolTip="{DynamicResource Copy}" AutomationProperties.Name="{DynamicResource Copy}">
             <TextBlock Style="{StaticResource Icon}" Text="&#xE8C8;"/>
           </Button>
+          <Button x:Name="OriginalButton" Style="{StaticResource PanelIcon}" Click="CopyOriginal" Margin="0,0,2,0"
+                  Visibility="Collapsed" ToolTip="{DynamicResource CopyOriginal}" AutomationProperties.Name="{DynamicResource CopyOriginal}">
+            <TextBlock Style="{StaticResource Icon}" Text="&#xE8C9;"/>
+          </Button>
           <Button x:Name="CopyImagesButton" Style="{StaticResource PanelIcon}" Click="CopyImages" Margin="0,0,2,0"
                   ToolTip="{DynamicResource CopyImages}" AutomationProperties.Name="{DynamicResource CopyImages}">
             <TextBlock Style="{StaticResource Icon}" Text="&#xEB9F;"/>
