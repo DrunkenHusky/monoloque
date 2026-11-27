@@ -11,12 +11,20 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (ModelSetup.IsHelperProcess)
+            return ModelSetup.RunHostAsync(args).GetAwaiter().GetResult();
+
         var app = new App();
         app.InitializeComponent();
+        if (args is ["--verify-offline-policy"])
+        {
+            try { OfflinePolicy.RequireProtection(); return 0; }
+            catch (InvalidOperationException) { return 1; }
+        }
         if (args is ["--smoke-test", var report])
             return SmokeTest.Run(report);
-        if (args is ["--model-test", var modelReport, var sample])
-            return SmokeTest.RunModels(modelReport, sample);
+        if (args is ["--model-test", var modelReport, var sample, var cacheDirectory])
+            return SmokeTest.RunModels(modelReport, cacheDirectory, sample);
         if (args is ["--capture-previews", var previews])
             return AppPreviews.Export(previews);
 
@@ -28,6 +36,14 @@ internal static class Program
                 args.Length == 4 && (output is null || action != "send")))
             return 2;
 
+        if (output is not null)
+        {
+            try { output = Path.GetFullPath(output); }
+            catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException) { return 2; }
+            if (!Core.LocalPath.IsLocal(output))
+                return 2;
+        }
+
         using var mutex = new Mutex(true, @"Local\Monoloque", out var first);
         if (!first)
             return background ? 0 : Forward(action ?? "show", output);
@@ -35,6 +51,15 @@ internal static class Program
             return 1;
 
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
+        if (!Core.LocalPath.IsLocal(root))
+        {
+            if (!background)
+            {
+                Core.T.Apply("system");
+                MessageBox.Show(Core.T.Get("LocalDataRequired"), "Monoloque", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            return 1;
+        }
         Directory.CreateDirectory(root);
         var panel = new Panel(root);
         app.MainWindow = panel;
@@ -56,8 +81,10 @@ internal static class Program
                     AttachConsole(uint.MaxValue);
                     Console.WriteLine(reply.Json);
                 }
-                else
+                else if (Core.LocalPath.IsLocal(output))
                     File.WriteAllText(output, reply.Json);
+                else
+                    return 2;
             }
             else if (!reply.Ok && reply.Message.Length > 0)
             {

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using Monoloque.Core;
+using Microsoft.AI.Foundry.Local;
 using Monoloque.Windows;
 using NAudio.Wave;
 
@@ -15,51 +16,84 @@ internal static class SmokeTest
         Directory.CreateDirectory(root);
         try
         {
+            OfflinePolicy.RequireProtection();
             var panel = new Panel(root, forTests: true);
             var defaults = new Preferences();
-            var settings = new SettingsWindow(defaults, false, (_, _) => { });
+            var settings = new SettingsWindow(defaults, _ => { });
             panel.Show();
             settings.Show();
             panel.UpdateLayout();
             settings.UpdateLayout();
             Check(((FrameworkElement)panel.Content).ActualWidth >= 400 &&
                 ((FrameworkElement)settings.Content).ActualHeight >= 400, "WPF layout on an initialized desktop window");
+            VerifyClipboardPrivacy(panel, root);
             settings.Close();
             panel.Hide();
             Check(!defaults.AllowMicrophone && !defaults.AllowScreenshots && !defaults.IncludeClipboard &&
-                defaults.AutoCopy == "ask" && !defaults.UseCloud && defaults.AlwaysOnTop, "Initial privacy permissions");
-
-            var secret = new KeyStore(root);
-            secret.Save("test-only-key");
-            Check(secret.Load() == "test-only-key" &&
-                !File.ReadAllText(Path.Combine(root, "openai-key")).Contains("test-only-key"), "DPAPI key storage");
-            secret.Save("");
-            Check(secret.Load() is null, "Revoking a key");
+                defaults.AutoCopy == "ask" && defaults.AlwaysOnTop, "Initial privacy permissions");
 
             var store = new DraftStore(root);
+            var legacyKey = Path.Combine(root, "openai-key");
+            File.WriteAllText(legacyKey, "obsolete");
+            File.WriteAllText(legacyKey + ".tmp", "obsolete");
+            File.WriteAllText(Path.Combine(root, "preferences.json"),
+                """{"UseCloud":true,"CloudConsent":true,"Language":"de"}""");
+            var migrated = store.LoadPreferences();
+            Check(migrated.Language == "de" && !File.Exists(legacyKey) && !File.Exists(legacyKey + ".tmp"),
+                "Legacy transcription credentials are purged on upgrade");
+            store.SavePreferences(migrated);
+            Check(!System.Text.Json.JsonSerializer.Serialize(store.LoadPreferences()).Contains("Cloud", StringComparison.Ordinal),
+                "Obsolete remote transcription choices are dropped when saving preferences");
+
+            migrated.Context = "sensitive context";
+            store.SavePreferences(migrated);
+            Check(store.LoadPreferences().Context == migrated.Context &&
+                !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(root, "preferences.json")))
+                    .Contains(migrated.Context), "Protected preferences round trip");
+
             var draft = new Draft { Language = "de", TargetLanguage = "fr", IncludeClipboard = true };
             draft.CopiedItems.Add("in-memory-only");
             store.SaveDraft(draft);
-            using (var writer = new WaveFileWriter(store.AudioPath(draft), new WaveFormat(48000, 16, 2)))
-            {
-                var audio = new byte[writer.WaveFormat.AverageBytesPerSecond * 31];
-                for (var index = 0; index < audio.Length; index += 4)
-                    audio[index + 1] = audio[index + 3] = (byte)(index % 96 < 48 ? 7 : 249);
-                writer.Write(audio, 0, audio.Length);
-            }
+            var format = new WaveFormat(48000, 16, 2);
+            byte[] audio = new byte[format.AverageBytesPerSecond * 31];
+            for (var index = 0; index < audio.Length; index += 4)
+                audio[index + 1] = audio[index + 3] = (byte)(index % 96 < 48 ? 7 : 249);
+            // Exercise the upgrade path for a pending WAV from 0.1.0.
+            var legacyAudio = Path.Combine(root, $"{draft.Id:N}.wav");
+            using (var legacyWriter = new WaveFileWriter(legacyAudio, format))
+                legacyWriter.Write(audio, 0, audio.Length);
 
             var recovered = store.LoadDraft();
             Check(recovered?.Id == draft.Id && recovered.CopiedItems.Count == 0, "Record recovery and transient clipboard");
-            var parts = AudioFiles.Segment(store.AudioPath(draft), store.WorkPath(draft), CancellationToken.None);
-            Check(parts.Length == 2, "Long stereo audio is split");
+            var privateAudio = store.AudioPath(draft);
+            Check(!File.Exists(legacyAudio) && File.ReadAllBytes(privateAudio).AsSpan().IndexOf(audio.AsSpan(0, 128)) < 0,
+                "Legacy WAV upgraded to private recording");
+            var parts = AudioFiles.Segment(privateAudio, store.WorkPath(draft), CancellationToken.None);
             double seconds = 0;
+            int segments = 0;
             foreach (var part in parts)
             {
                 using var wav = new WaveFileReader(part);
                 Check(wav.WaveFormat is { SampleRate: 16000, Channels: 1 }, "Audio format conversion");
                 seconds += wav.TotalTime.TotalSeconds;
+                segments++;
             }
-            Check(Math.Abs(seconds - 31) < 0.15, "Long audio is not truncated at chunk boundaries");
+            Check(segments == 2 && Math.Abs(seconds - 31) < 0.15, "Long audio is not truncated at chunk boundaries");
+            using (var cancellation = new CancellationTokenSource())
+            using (var segmentsToCancel = AudioFiles.Segment(privateAudio, store.WorkPath(draft), cancellation.Token).GetEnumerator())
+            {
+                Check(segmentsToCancel.MoveNext(), "First segment available");
+                var scratch = segmentsToCancel.Current;
+                cancellation.Cancel();
+                try
+                {
+                    segmentsToCancel.MoveNext();
+                    throw new InvalidOperationException("Cancelled segmentation continued");
+                }
+                catch (OperationCanceledException) { }
+                Check(!File.Exists(scratch), "Temporary audio erased on cancellation");
+            }
+            VerifyPrivateRecording(root, audio, format);
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
 
@@ -68,12 +102,19 @@ internal static class SmokeTest
             Check(TextProcessing.RemoveHesitations("Schreib „ähh“ um zehn.", "de") == "Schreib „ähh“ um zehn.", "Quoted terms and German prepositions");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
+            var longText = string.Join(" ", Enumerable.Repeat("Das bleibt in einem Absatz.", 35)) +
+                "\r\n\r\n" + string.Concat(Enumerable.Repeat("這是一句話。", 120));
+            var joined = TextProcessing.TransformAsync(longText, null, (_, part) => Task.FromResult(part))
+                .GetAwaiter().GetResult();
+            Check(joined == longText, "Chunk boundaries preserve paragraphs and unspaced writing systems");
+            VerifyAcceleratorFallback().GetAwaiter().GetResult();
+            VerifySetupHost(root);
             VerifyHotkeys();
             Task.Run(VerifyAutomationAsync).GetAwaiter().GetResult();
 
             var runtime = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "Microsoft.AI.Foundry.Local.Core.dll"));
             NativeLibrary.Free(runtime);
-            File.WriteAllText(report, "PASS WPF, audio splitting, retries, DPAPI, filler removal, RTL, global hotkeys, local automation, local AI runtime");
+            File.WriteAllText(report, "PASS WPF, audio splitting, retries, legacy credential removal, filler removal, RTL, global hotkeys, local automation, local AI runtime");
             return 0;
         }
         catch (Exception error)
@@ -84,12 +125,11 @@ internal static class SmokeTest
         finally { DraftStore.TryDeleteWork(root); }
     }
 
-    internal static int RunModels(string report, string sample)
+    internal static int RunModels(string report, string root, string sample)
     {
-        var root = Directory.CreateTempSubdirectory("Monoloque-model-test-");
         try
         {
-            using var local = new LocalAi(root.FullName);
+            using var local = new LocalAi(root);
             using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(18));
             var clock = Stopwatch.StartNew();
             var previous = "";
@@ -101,12 +141,27 @@ internal static class SmokeTest
                 File.AppendAllLines(report, [$"{clock.Elapsed:g}  {message}"]);
             }
             T.Apply("en");
-            var result = local.TranscribeAsync([sample], "en", Progress, timeout.Token).GetAwaiter().GetResult();
-            Check(result.Text.Contains("country", StringComparison.OrdinalIgnoreCase), "Real audio transcription");
+            OfflinePolicy.RequireProtection();
+            double duration;
+            using (var audio = new WaveFileReader(sample))
+                duration = audio.TotalTime.TotalSeconds;
+            Check(duration > 0, "Real speech sample duration");
+            foreach (var phase in new[] { "cold", "warm" })
+            {
+                var started = Stopwatch.GetTimestamp();
+                var result = local.TranscribeAsync([sample], "en", Progress, timeout.Token).GetAwaiter().GetResult();
+                var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+                Check(result.Text.Contains("country", StringComparison.OrdinalIgnoreCase), "Real audio transcription");
+                File.AppendAllLines(report, [FormattableString.Invariant(
+                    $"PASS speech {phase} | {result.Engine} | audio={duration:F2}s elapsed={elapsed:F2}s RTF={elapsed / duration:F3}")]);
+            }
+            var translateStarted = Stopwatch.GetTimestamp();
             var translation = local.TransformAsync("Good morning. The meeting starts soon.", "German", Progress, timeout.Token)
                 .GetAwaiter().GetResult();
+            var translationTime = Stopwatch.GetElapsedTime(translateStarted).TotalSeconds;
             Check(translation.Text.Contains("Morgen", StringComparison.OrdinalIgnoreCase), "Real translation");
-            File.AppendAllLines(report, [$"PASS {result.Engine}, {translation.Engine} in {clock.Elapsed:g} including setup"]);
+            File.AppendAllLines(report, [FormattableString.Invariant(
+                $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
             return 0;
         }
         catch (Exception error)
@@ -114,7 +169,122 @@ internal static class SmokeTest
             File.AppendAllLines(report, [error.ToString()]);
             return 1;
         }
-        finally { DraftStore.TryDeleteWork(root.FullName); }
+    }
+
+    private static void VerifyPrivateRecording(string root, byte[] audio, WaveFormat format)
+    {
+        string path = Path.Combine(root, "microphone.mqa");
+        const int testBytes = 150000;
+        using (var output = new PrivateRecording(path, format))
+            output.Write(audio, 0, testBytes);
+        using (var input = PrivateRecording.Open(path))
+        {
+            var clear = new byte[testBytes];
+            input.ReadExactly(clear);
+            Check(input.Length == testBytes && clear.AsSpan().SequenceEqual(audio.AsSpan(0, testBytes)),
+                "Authenticated audio round trip");
+        }
+        // A power loss in the middle of a frame preserves all preceding complete blocks.
+        using (var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite))
+            file.SetLength(file.Length - 7);
+        using (var input = PrivateRecording.Open(path))
+        {
+            var clear = new byte[checked((int)input.Length)];
+            input.ReadExactly(clear);
+            Check(clear.Length == 2 * 65536 && clear.AsSpan().SequenceEqual(audio.AsSpan(0, clear.Length)),
+                "Partial capture recovery");
+        }
+        using (var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite))
+        using (var reader = new BinaryReader(file, System.Text.Encoding.UTF8, leaveOpen: true))
+        {
+            file.Position = 4;
+            int header = reader.ReadInt32();
+            long firstPayload = file.Position + header + sizeof(int);
+            file.Position = firstPayload;
+            int original = file.ReadByte();
+            file.Position = firstPayload;
+            file.WriteByte((byte)(original ^ 1));
+        }
+        try
+        {
+            using var input = PrivateRecording.Open(path);
+            input.ReadExactly(new byte[1]);
+            throw new InvalidOperationException("Modified encrypted audio accepted");
+        }
+        catch (System.Security.Cryptography.AuthenticationTagMismatchException) { }
+        File.Delete(path);
+        using (var writer = new PrivateRecording(path, format))
+            writer.Write(new byte[format.AverageBytesPerSecond], 0, format.AverageBytesPerSecond);
+        Check(!AudioFiles.Segment(path, Path.Combine(root, "silent-work"), CancellationToken.None).Any(),
+            "Silence does not create an inference segment");
+    }
+
+    private static async Task VerifyAcceleratorFallback()
+    {
+        var devices = new[] { DeviceType.CPU, DeviceType.NPU, DeviceType.GPU }
+            .OrderBy(device => LocalAi.DeviceRank(device)).ToList();
+        Check(devices.SequenceEqual([DeviceType.NPU, DeviceType.GPU, DeviceType.CPU]), "Preferred device order");
+        var attempts = new List<(int Part, DeviceType Device)>();
+        foreach (var part in new[] { 1, 2, 3 })
+        {
+            var result = await LocalAi.RetryAcceleratorsAsync(
+                () => Task.FromResult(devices[0]), device => device, device =>
+                {
+                    attempts.Add((part, device));
+                    if (part == 2 && device != DeviceType.CPU)
+                        throw new FoundryLocalException("Simulated accelerator inference failure");
+                    return Task.FromResult(part);
+                }, device => { devices.Remove(device); return Task.CompletedTask; }, CancellationToken.None);
+            Check(result == part, "Retry preserved the active chunk");
+        }
+        Check(attempts.SequenceEqual([(1, DeviceType.NPU), (2, DeviceType.NPU),
+            (2, DeviceType.GPU), (2, DeviceType.CPU), (3, DeviceType.CPU)]),
+            "Accelerator fallback retries the failed chunk in order");
+    }
+
+    private static void VerifySetupHost(string root)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Monoloque.ModelSetup.exe");
+        var report = Path.Combine(root, "unexpected-report.txt");
+        var info = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true };
+        info.ArgumentList.Add("--smoke-test");
+        info.ArgumentList.Add(report);
+        using var child = Process.Start(info) ?? throw new InvalidOperationException("Model setup host did not launch.");
+        if (!child.WaitForExit(15000))
+        {
+            child.Kill(entireProcessTree: true);
+            throw new InvalidOperationException("Model setup host did not reject an unsupported operation.");
+        }
+        Check(child.ExitCode == 2 && !File.Exists(report), "Online model setup host rejects dictation app entry points");
+    }
+
+    private static void VerifyClipboardPrivacy(Panel panel, string root)
+    {
+        Check(LocalPath.IsLocal(root) && LocalPath.IsLocal(Path.Combine(root, "new", "capture.png")), "Local destination accepted");
+        Check(!LocalPath.IsLocal(@"\\server\share\audio.wav") && !LocalPath.IsLocal(@"C:\data\file:alternate") &&
+            !LocalPath.IsLocal(@"\\?\C:\data") && !LocalPath.IsLocal(@"C:\data\CON.png"), "Nonlocal and special paths are refused");
+        var oldSync = Environment.GetEnvironmentVariable("OneDriveConsumer");
+        try
+        {
+            Environment.SetEnvironmentVariable("OneDriveConsumer", root);
+            Check(!LocalPath.IsLocal(Path.Combine(root, "nested", "capture.png")), "Synced folder refused");
+        }
+        finally { Environment.SetEnvironmentVariable("OneDriveConsumer", oldSync); }
+
+        var privateCopy = Desktop.ClipboardPayload("only here");
+        foreach (var format in new[] { "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" })
+            Check(privateCopy.TryGetData<MemoryStream>(format, false, out var flag) && flag.ToArray() is [0, 0, 0, 0],
+                "Windows clipboard privacy DWORD: " + format);
+        Check(privateCopy.GetDataPresent("ExcludeClipboardContentFromMonitorProcessing", false), "Private clipboard marker");
+        Check(Desktop.SupportedImageSize(7680, 4320) && !Desktop.SupportedImageSize(16384, 16384), "Screenshot memory bound");
+
+        panel.ShowPreview("diktat");
+        var sequence = Desktop.ClipboardSequence;
+        var previous = (System.Windows.Controls.Button)panel.FindName("PreviousButton");
+        previous.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+        var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
+        Check(preview.Text == AppPreviews.Examples[1].Text && Desktop.ClipboardSequence == sequence,
+            "History navigation selects an entry without publishing it to the clipboard");
     }
 
     private static void VerifyHotkeys()
@@ -153,11 +323,28 @@ internal static class SmokeTest
     private static async Task VerifyAutomationAsync()
     {
         using var stop = new CancellationTokenSource();
-        var server = Automation.ServeAsync(command => Task.FromResult(new AutomationReply(command == "start", command)), stop.Token);
+        var pipeName = $"Monoloque-test-{Guid.NewGuid():N}";
+        var calls = 0;
+        var server = Automation.ServeAsync(command =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult(new AutomationReply(command == "start", command));
+        }, stop.Token, pipeName);
         try
         {
-            var reply = await Automation.RequestAsync("start").ConfigureAwait(false);
-            Check(reply is { Ok: true, Message: "start" }, "Current-user command pipe");
+            var network = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.NetworkSid, null);
+            var acl = Automation.CreateSecurity();
+            Check(acl.GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier))
+                .OfType<System.IO.Pipes.PipeAccessRule>().Any(rule => rule.IdentityReference.Equals(network) &&
+                    rule.AccessControlType == System.Security.AccessControl.AccessControlType.Deny), "Remote pipe access denied");
+            try
+            {
+                await Automation.RequestAsync(new string('x', 300), pipeName).ConfigureAwait(false);
+                throw new InvalidOperationException("Oversize command accepted");
+            }
+            catch (IOException) { }
+            var reply = await Automation.RequestAsync("start", pipeName).ConfigureAwait(false);
+            Check(calls == 1 && reply is { Ok: true, Message: "start" }, "Local pipe recovers from invalid framing");
         }
         finally
         {

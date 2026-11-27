@@ -18,7 +18,6 @@ public partial class Panel : Window
     private enum Phase { Idle, Recording, Busy, Ready, Failed }
 
     private readonly DraftStore store;
-    private readonly KeyStore keys;
     private readonly LocalAi local;
     private readonly Pipeline pipeline;
     private readonly DispatcherTimer timer;
@@ -38,6 +37,12 @@ public partial class Panel : Window
     private CancellationTokenSource? workCancellation;
     private Task? work;
     private Task? screenshot;
+    private Task screenshotWrite = Task.CompletedTask;
+    private int queuedImages;
+    private readonly Dictionary<string, Task> systemCaptures = new(StringComparer.OrdinalIgnoreCase);
+    private uint clipboardSequence;
+    private string ScreenshotFolder => preferences.ScreenshotFolder.Length > 0 ? preferences.ScreenshotFolder :
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque", "Screenshots");
     private Task? warmSpeech;
     private int historyIndex;
     private bool skipTranslation;
@@ -55,13 +60,13 @@ public partial class Panel : Window
     internal Panel(string folder, bool forTests = false)
     {
         store = new(folder);
-        keys = new(folder);
         local = new(folder);
-        pipeline = new(local, store, keys);
+        pipeline = new(local, store);
         preferences = store.LoadPreferences();
         T.Apply(preferences.UiLanguage);
         Desktop.SetTheme(preferences.Theme);
         InitializeComponent();
+        Desktop.ProtectTextCopy(this);
         Topmost = preferences.AlwaysOnTop;
         var area = SystemParameters.WorkArea;
         Left = VisibleCoordinate(preferences.Left, SystemParameters.VirtualScreenLeft,
@@ -141,7 +146,7 @@ public partial class Panel : Window
     internal void StartServices()
     {
         new WindowInteropHelper(this).EnsureHandle();
-        _ = Automation.ServeAsync(HandleAutomationAsync, lifetime.Token);
+        _ = Automation.ServeAsync(command => Dispatcher.InvokeAsync(() => HandleAutomationAsync(command)).Task.Unwrap(), lifetime.Token);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -190,9 +195,14 @@ public partial class Panel : Window
                 });
             }
         }
-        else if (message == Desktop.ClipboardMessage && phase == Phase.Recording)
+        else if (message == Desktop.ClipboardMessage && phase == Phase.Recording && draft is { } pending)
         {
-            Dispatcher.BeginInvoke(async () => await CollectClipboardAsync());
+            var sequence = Desktop.ClipboardSequence;
+            if (sequence != clipboardSequence)
+            {
+                clipboardSequence = sequence;
+                Dispatcher.BeginInvoke(async () => await CollectClipboardAsync(pending, sequence));
+            }
         }
         return IntPtr.Zero;
     }
@@ -240,10 +250,9 @@ public partial class Panel : Window
             elapsed.Restart();
             timer.Start();
             shotHashes.Clear();
-            if (preferences.IncludeClipboard || preferences.IncludeSystemScreenshots && preferences.AllowScreenshots)
-                Desktop.ListenToClipboard(source!.Handle, enabled: true);
+            UpdateClipboardListener(next);
             if (preferences.IncludeSystemScreenshots && preferences.AllowScreenshots)
-                StartScreenshotWatcher();
+                StartScreenshotWatcher(next);
             Desktop.Sound(preferences.Sounds);
             Render();
             _ = ObserveMicrophoneAsync(input);
@@ -251,7 +260,8 @@ public partial class Panel : Window
                 warmSpeech = Task.Run(() => local.WarmSpeechAsync(lifetime.Token));
             return true;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or InvalidOperationException or
+            System.Security.Cryptography.CryptographicException)
         {
             input?.Dispose();
             SafeDiscard(next);
@@ -345,8 +355,6 @@ public partial class Panel : Window
         Render();
         try
         {
-            if (screenshot is not null)
-                await screenshot;
             await EndMicrophoneAsync();
             await ProcessDraftAsync();
         }
@@ -380,11 +388,13 @@ public partial class Panel : Window
 
     private async Task ProcessDraftAsync()
     {
-        if (draft is not { } pending)
+        if (closing || draft is not { } pending)
             return;
 
         try
         {
+            phase = Phase.Busy;
+            await WaitForAttachmentsAsync();
             store.SaveDraft(pending);
             await RunWorkAsync(async (progress, token) =>
             {
@@ -405,7 +415,7 @@ public partial class Panel : Window
                 detail = result.Notice ?? result.Engine;
                 Render();
                 if (preferences.AutoCopy == "allow")
-                    await CopyResultAsync(result, firstCopy: true);
+                    await CopyResultAsync(result);
             });
         }
         catch (Exception error)
@@ -456,7 +466,7 @@ public partial class Panel : Window
         {
             await RunWorkAsync(async (progress, token) =>
             {
-                var label = await Task.Run(() => local.PrepareAsync(includeText: true, progress, token), token);
+                var label = await ModelSetup.PrepareAsync(progress, token);
                 detail = T.Format("Prepared", label);
             });
         }
@@ -481,10 +491,9 @@ public partial class Panel : Window
         phase = Phase.Busy;
         EndRecordingListeners();
         Render();
-        if (screenshot is not null)
-            await screenshot;
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
+        await WaitForAttachmentsAsync();
         try
         {
             store.Discard(pending);
@@ -520,6 +529,9 @@ public partial class Panel : Window
         var captured = false;
         async Task CaptureCore()
         {
+            await Task.Yield();
+            if (closing || phase != Phase.Recording || draft != pending)
+                return;
             try
             {
                 if (!preferences.AllowScreenshots)
@@ -531,9 +543,15 @@ public partial class Panel : Window
                 }
                 if (preferences.ScreenshotFolder.Length == 0)
                 {
-                    var folder = SettingsWindow.SelectFolder(this, Desktop.Downloads);
+                    var folder = SettingsWindow.SelectFolder(this, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
                     if (folder is null || draft != pending || phase != Phase.Recording)
                         return;
+                    if (!LocalPath.IsLocal(folder))
+                    {
+                        detail = T.Get("LocalFolderRequired");
+                        RenderDetails();
+                        return;
+                    }
                     preferences.ScreenshotFolder = Path.Combine(folder, "Monoloque");
                     store.SavePreferences(preferences);
                 }
@@ -541,17 +559,21 @@ public partial class Panel : Window
                 var wasVisible = IsVisible;
                 if (wasVisible)
                     Hide();
+                BitmapSource image;
                 try
                 {
                     // Let DWM redraw the desktop behind the panel before taking a GDI capture.
                     await Task.Delay(80);
-                    captured = SaveScreenshot(pending, Desktop.CaptureScreen());
+                    if (closing || phase != Phase.Recording || draft != pending)
+                        return;
+                    image = Desktop.CaptureScreen();
                 }
                 finally
                 {
                     if (wasVisible && !closing)
                         ShowPanel();
                 }
+                captured = await SaveScreenshotAsync(pending, image);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 System.ComponentModel.Win32Exception or ExternalException)
@@ -568,46 +590,75 @@ public partial class Panel : Window
         return captured;
     }
 
-    private bool SaveScreenshot(Draft pending, BitmapSource image)
+    private Task<bool> SaveScreenshotAsync(Draft pending, BitmapSource image)
     {
-        var hash = Desktop.PixelHash(image);
-        if (!shotHashes.Add(hash))
-            return true;
-
-        var folder = preferences.ScreenshotFolder.Length > 0
-            ? preferences.ScreenshotFolder : Path.Combine(Desktop.Downloads, "Monoloque");
-        Directory.CreateDirectory(folder);
-        var path = Path.Combine(folder, $"Monoloque-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-{Guid.NewGuid():N}.png");
-        try
+        if (queuedImages >= 3 || !Desktop.SupportedImageSize(image.PixelWidth, image.PixelHeight))
         {
-            Desktop.SavePng(image, path);
-            pending.Screenshots.Add(path);
-            store.SaveDraft(pending);
-        }
-        catch
-        {
-            pending.Screenshots.Remove(path);
-            shotHashes.Remove(hash);
-            DraftStore.TryDelete(path);
-            throw;
+            detail = T.Get("ShotError");
+            RenderDetails();
+            return Task.FromResult(false);
         }
 
-        Desktop.Sound(preferences.Sounds);
-        Render();
-        return true;
+        if (!image.IsFrozen)
+            image.Freeze();
+        var previous = screenshotWrite;
+        queuedImages++;
+        var operation = WriteAsync();
+        screenshotWrite = operation;
+        return operation;
+
+        async Task<bool> WriteAsync()
+        {
+            string? created = null;
+            try
+            {
+                await previous;
+                var folder = ScreenshotFolder;
+                if (!LocalPath.IsLocal(folder))
+                    throw new IOException(T.Get("LocalFolderRequired"));
+                var hash = await Task.Run(() => Desktop.PixelHash(image));
+                if (shotHashes.Contains(hash))
+                    return true;
+
+                Directory.CreateDirectory(folder);
+                var path = Path.Combine(folder, $"Monoloque-{DateTime.Now:yyyy-MM-dd-HH-mm-ss}-{Guid.NewGuid():N}.png");
+                created = path;
+                await Task.Run(() => Desktop.SavePng(image, path));
+                pending.Screenshots.Add(path);
+                store.SaveDraft(pending);
+                shotHashes.Add(hash);
+                Desktop.Sound(preferences.Sounds);
+                Render();
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or
+                InvalidOperationException or NotSupportedException or ArgumentException or InvalidDataException)
+            {
+                if (created is not null)
+                {
+                    pending.Screenshots.Remove(created);
+                    if (LocalPath.IsLocal(created))
+                        DraftStore.TryDelete(created);
+                }
+                detail = T.Get("ShotError");
+                RenderDetails();
+                return false;
+            }
+            finally { queuedImages--; }
+        }
     }
 
-    private void StartScreenshotWatcher()
+    private void StartScreenshotWatcher(Draft pending)
     {
         var folder = preferences.SystemScreenshotFolder.Length == 0 ? Desktop.WindowsScreenshots : preferences.SystemScreenshotFolder;
-        if (!Directory.Exists(folder))
+        if (!LocalPath.IsLocal(folder) || !Directory.Exists(folder))
             return;
 
         try
         {
             screenshotsWatcher = new FileSystemWatcher(folder, "*.png");
-            screenshotsWatcher.Created += (_, e) => QueueSystemScreenshot(e.FullPath);
-            screenshotsWatcher.Renamed += (_, e) => QueueSystemScreenshot(e.FullPath);
+            screenshotsWatcher.Created += (_, e) => QueueSystemScreenshot(pending, e.FullPath);
+            screenshotsWatcher.Renamed += (_, e) => QueueSystemScreenshot(pending, e.FullPath);
             screenshotsWatcher.EnableRaisingEvents = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
@@ -617,66 +668,104 @@ public partial class Panel : Window
         }
     }
 
-    private void QueueSystemScreenshot(string path)
+    private async Task WaitForAttachmentsAsync()
+    {
+        if (screenshot is not null)
+            await screenshot;
+        await Task.WhenAll(systemCaptures.Values.ToArray());
+        await screenshotWrite;
+    }
+
+    private void QueueSystemScreenshot(Draft pending, string path)
     {
         if (DraftStore.IsMonoloqueScreenshot(path))
             return;
-
         Dispatcher.BeginInvoke(async () =>
         {
-            var pending = draft;
-            for (var attempt = 0; attempt < 3 && phase == Phase.Recording && draft == pending && pending is not null; attempt++)
+            if (closing || phase != Phase.Recording || draft != pending ||
+                systemCaptures.Count >= 2 || systemCaptures.ContainsKey(path))
+                return;
+            var operation = ReadAsync();
+            systemCaptures.Add(path, operation);
+            try { await operation; }
+            finally { systemCaptures.Remove(path); }
+        });
+
+        async Task ReadAsync()
+        {
+            for (var attempt = 0; attempt < 3 && !closing && phase == Phase.Recording && draft == pending; attempt++)
             {
-                BitmapSource image;
                 try
                 {
+                    if (!LocalPath.IsLocal(path) || queuedImages >= 3)
+                        return;
                     using var file = File.OpenRead(path);
-                    image = Desktop.DecodeImage(file);
+                    var image = await Task.Run(() => Desktop.DecodeImage(file));
+                    if (!closing && draft == pending)
+                        await SaveScreenshotAsync(pending, image);
+                    return;
                 }
-                catch (Exception error) when (error is IOException or NotSupportedException or COMException)
+                catch (Exception error) when (error is IOException or NotSupportedException or COMException or
+                    FormatException or UnauthorizedAccessException or InvalidDataException)
                 {
                     await Task.Delay(110);
-                    continue;
                 }
-
-                try { SaveScreenshot(pending, image); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException)
-                { detail = T.Get("ShotError"); RenderDetails(); }
-                return;
             }
-        });
+        }
     }
 
-    private async Task CollectClipboardAsync()
+    private void UpdateClipboardListener(Draft pending)
     {
-        var pending = draft;
-        for (var attempt = 0; attempt < 3 && draft == pending && pending is not null && phase == Phase.Recording; attempt++)
+        clipboardSequence = Desktop.ClipboardSequence;
+        var requested = preferences.IncludeClipboard && pending.IncludeClipboard ||
+            preferences.AllowScreenshots && preferences.IncludeSystemScreenshots;
+        var allowed = requested && Desktop.CanUseLocalClipboard;
+        Desktop.ListenToClipboard(source!.Handle, allowed);
+        if (requested && !allowed)
+            detail = T.Get("RemoteClipboard");
+    }
+
+    private async Task CollectClipboardAsync(Draft pending, uint sequence)
+    {
+        for (var attempt = 0; attempt < 3 && !closing && draft == pending && phase == Phase.Recording &&
+            sequence == Desktop.ClipboardSequence; attempt++)
         {
             try
             {
-                var data = Desktop.ReadClipboard();
+                bool collectText = preferences.IncludeClipboard && pending.IncludeClipboard && pending.CopiedItems.Count < 30;
+                bool collectImage = preferences.AllowScreenshots && preferences.IncludeSystemScreenshots && queuedImages < 3;
+                if (!collectText && !collectImage)
+                    return;
+                var data = Desktop.ReadClipboard(sequence);
                 if (data is null)
                     return;
 
-                if (preferences.AllowScreenshots && preferences.IncludeSystemScreenshots && data.GetDataPresent(DataFormats.Bitmap))
+                // Extract only the permitted standard formats from this specific clipboard object.
+                BitmapSource? image = null;
+                if (collectImage && Desktop.ClipboardBitmapFits(sequence))
+                    data.TryGetData(DataFormats.Bitmap, false, out image);
+                string[] items = [];
+                if (collectText)
                 {
-                    var image = System.Windows.Clipboard.GetImage();
-                    if (image is not null)
-                        SaveScreenshot(pending, image);
+                    if (Desktop.ClipboardFormatFits(sequence, 15, 512 * 1024) && data.TryGetData<string[]>(DataFormats.FileDrop, false, out var files))
+                        items = files;
+                    else if (Desktop.ClipboardFormatFits(sequence, 13, 16_400) && data.TryGetData<string>(DataFormats.UnicodeText, false, out var text))
+                        items = [text];
                 }
-
-                if (preferences.IncludeClipboard && pending.IncludeClipboard && pending.CopiedItems.Count < 30)
+                if (Desktop.ClipboardSequence != sequence || draft != pending || closing || phase != Phase.Recording || !Desktop.CanUseLocalClipboard)
+                    return;
+                if (items.Length > 0 && pending.IncludeClipboard)
                 {
-                    if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files)
-                        AddCopied(pending, files);
-                    else if (data.GetDataPresent(DataFormats.UnicodeText) && data.GetData(DataFormats.UnicodeText) is string text)
-                        AddCopied(pending, [text]);
+                    AddCopied(pending, items);
                     Render();
                 }
+                if (image is not null)
+                    await SaveScreenshotAsync(pending, image);
                 return;
             }
             catch (ExternalException) { await Task.Delay(65); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException) { return; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException or
+                InvalidOperationException or ArgumentException or FormatException or InvalidDataException) { return; }
         }
     }
 
@@ -697,15 +786,15 @@ public partial class Panel : Window
         if (!preferences.CleanScreenshots)
             return;
 
-        var folder = preferences.ScreenshotFolder.Length == 0 ? Path.Combine(Desktop.Downloads, "Monoloque") : preferences.ScreenshotFolder;
+        var folder = ScreenshotFolder;
         try
         {
-            if (Directory.Exists(folder))
+            if (LocalPath.IsLocal(folder) && Directory.Exists(folder))
             {
                 var cutoff = DateTime.UtcNow.AddDays(-7);
                 foreach (var file in Directory.EnumerateFiles(folder, "Monoloque-*.png"))
                 {
-                    if (DraftStore.IsMonoloqueScreenshot(file) &&
+                    if (DraftStore.IsMonoloqueScreenshot(file) && LocalPath.IsLocal(file) &&
                         draft?.Screenshots.Contains(file, StringComparer.OrdinalIgnoreCase) != true &&
                         File.GetLastWriteTimeUtc(file) < cutoff)
                         DraftStore.TryDelete(file);
@@ -719,7 +808,12 @@ public partial class Panel : Window
     private void ToggleClipboard(object sender, RoutedEventArgs e)
     {
         if (phase == Phase.Recording && draft is { } pending)
+        {
             pending.IncludeClipboard = !pending.IncludeClipboard;
+            if (!pending.IncludeClipboard)
+                pending.CopiedItems.Clear();
+            UpdateClipboardListener(pending);
+        }
         Render();
     }
 
@@ -748,14 +842,16 @@ public partial class Panel : Window
         var picker = new OpenFileDialog
         {
             Title = T.Get("OpenAudio"),
-            Filter = "Audio & Video|*.wav;*.mp3;*.m4a;*.aac;*.mp4;*.mov;*.wma;*.wmv;*.flac;*.ogg;*.opus;*.webm;*.mkv|*.*|*.*"
+            Filter = MediaImport.DialogFilter,
+            DereferenceLinks = false,
+            AddToRecent = false
         };
         if (picker.ShowDialog(this) == true)
             await ProcessFileAsync(picker.FileName);
     }
 
     private bool CanAccept(DragEventArgs e) =>
-        CanStart && e.Data.GetData(DataFormats.FileDrop) is string[] { Length: 1 } files && File.Exists(files[0]);
+        CanStart && e.Data.GetDataPresent(DataFormats.FileDrop, autoConvert: false);
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
@@ -775,7 +871,7 @@ public partial class Panel : Window
     {
         draggingFile = false;
         RenderDetails();
-        if (CanAccept(e) && e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        if (CanAccept(e) && e.Data.GetData(DataFormats.FileDrop, autoConvert: false) is string[] { Length: 1 } files)
         {
             e.Handled = true;
             await ProcessFileAsync(files[0]);
@@ -786,6 +882,12 @@ public partial class Panel : Window
     {
         if (!CanStart)
             return;
+        if (!MediaImport.Accepts(path))
+        {
+            detail = T.Get("LocalMediaOnly");
+            RenderDetails();
+            return;
+        }
         AskAboutAutoCopy();
         var defaults = CreateDraft();
         draft = new Draft
@@ -804,7 +906,7 @@ public partial class Panel : Window
             await CopyResultAsync(selected);
     }
 
-    private async Task CopyResultAsync(Dictation result, bool firstCopy = false)
+    private async Task CopyResultAsync(Dictation result)
     {
         var clipboardText = result.ClipboardText;
         try
@@ -816,22 +918,17 @@ public partial class Panel : Window
         catch (ExternalException)
         {
             statusOverride = null;
-            detail = T.Get("ClipboardError");
+            detail = Desktop.ClipboardError;
             RenderDetails();
             return;
         }
 
         RenderDetails();
-        if (firstCopy && preferences.EnableAutomation && preferences.AfterCopy.Length > 0)
-        {
-            try { await Automation.RunTargetAsync(preferences.AfterCopy, clipboardText); }
-            catch (Exception) { detail = T.Get("SendError"); RenderDetails(); }
-        }
     }
 
     private async void CopyImages(object sender, RoutedEventArgs e)
     {
-        var files = Selected?.Screenshots.Where(File.Exists).ToArray() ?? [];
+        var files = Selected?.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray() ?? [];
         if (files.Length == 0)
             return;
 
@@ -840,22 +937,23 @@ public partial class Panel : Window
             await Desktop.CopyAsync("", files);
             detail = T.Get("ImagesCopied");
         }
-        catch (ExternalException) { detail = T.Get("ClipboardError"); }
+        catch (ExternalException) { detail = Desktop.ClipboardError; }
         RenderDetails();
     }
 
-    private async void PreviousClick(object sender, RoutedEventArgs e) => await ChangeHistoryAsync(1);
-    private async void NextClick(object sender, RoutedEventArgs e) => await ChangeHistoryAsync(-1);
+    private void PreviousClick(object sender, RoutedEventArgs e) => ChangeHistory(1);
+    private void NextClick(object sender, RoutedEventArgs e) => ChangeHistory(-1);
 
-    private async Task ChangeHistoryAsync(int offset)
+    private void ChangeHistory(int offset)
     {
         var index = historyIndex + offset;
         if (phase != Phase.Ready || index < 0 || index >= history.Count)
             return;
 
         historyIndex = index;
+        statusOverride = null;
+        detail = history[index].Notice ?? history[index].Engine;
         Render();
-        await CopyResultAsync(history[index]);
     }
 
     private void ShowHistoryClick(object sender, RoutedEventArgs e) => ShowHistory();
@@ -883,12 +981,13 @@ public partial class Panel : Window
 
         try
         {
-            await Desktop.CopyAsync(history[index].ClipboardText);
-            if (phase == Phase.Ready)
+            var result = history[index];
+            await Desktop.CopyAsync(result.ClipboardText);
+            var currentIndex = history.IndexOf(result);
+            if (phase == Phase.Ready && currentIndex >= 0)
             {
-                historyIndex = index;
+                historyIndex = currentIndex;
                 statusOverride = T.Get("Done");
-                var result = history[index];
                 detail = result.Notice ?? result.Engine + " · " + T.Get("PasteHint");
                 Render();
             }
@@ -900,6 +999,7 @@ public partial class Panel : Window
     private void ClearHistory()
     {
         history.Clear();
+        Preview.Clear();
         historyIndex = 0;
         historyWindow?.SetEntries(history);
         if (phase == Phase.Ready)
@@ -916,36 +1016,19 @@ public partial class Panel : Window
         if (Selected is not { } result || !preferences.EnableAutomation)
             return;
 
-        if (preferences.SendTo.Length == 0)
+        var save = new SaveFileDialog { Filter = "JSON (*.json)|*.json", FileName = "Monoloque.json" };
+        if (save.ShowDialog(this) != true)
+            return;
+        try
         {
-            var save = new SaveFileDialog { Filter = "JSON (*.json)|*.json", FileName = "Monoloque.json" };
-            if (save.ShowDialog(this) != true)
-                return;
-            try
-            {
-                await File.WriteAllTextAsync(save.FileName, Automation.Export(result));
-                detail = T.Get("Sent");
-            }
-            catch (IOException) { detail = T.Get("SendError"); }
-            catch (UnauthorizedAccessException) { detail = T.Get("SendError"); }
+            if (!LocalPath.IsLocal(save.FileName))
+                throw new IOException();
+            await File.WriteAllTextAsync(save.FileName, Automation.Export(result));
+            detail = T.Get("Sent");
         }
-        else
-        {
-            detail = (await SendAsync(result)).Message;
-        }
+        catch (IOException) { detail = T.Get("SendError"); }
+        catch (UnauthorizedAccessException) { detail = T.Get("SendError"); }
         RenderDetails();
-    }
-
-    private async Task<AutomationReply> SendAsync(Dictation result)
-    {
-        var payload = Automation.Export(result);
-        if (preferences.SendTo.Length > 0)
-        {
-            try { await Automation.RunTargetAsync(preferences.SendTo, payload); }
-            catch (Exception) { return new(false, T.Get("SendError")); }
-        }
-
-        return new(true, T.Get("Sent"), payload);
     }
 
     private async Task<AutomationReply> HandleAutomationAsync(string command)
@@ -976,7 +1059,7 @@ public partial class Panel : Window
             return new(await CaptureAsync(interactive: false), detail);
         }
         if (command == "send" && phase == Phase.Ready && Selected is { } result)
-            return await SendAsync(result);
+            return new(true, T.Get("Sent"), Automation.Export(result));
 
         return new(false, T.Get(command == "screenshot" && preferences.ScreenshotFolder.Length == 0
             ? "ShotFolderRequired" : "AutomationBusy"));
@@ -990,11 +1073,7 @@ public partial class Panel : Window
             return;
 
         ShowPanel(activate: true);
-        var hasKey = false;
-        try { hasKey = keys.Load() is { Length: > 0 }; }
-        catch (System.Security.Cryptography.CryptographicException) { }
-        catch (IOException) { }
-        var window = new SettingsWindow(preferences, hasKey, ApplyPreferences) { Owner = this };
+        var window = new SettingsWindow(preferences, ApplyPreferences) { Owner = this };
         settingsOpen = true;
         hotkeys?.Dispose();
         try { window.ShowDialog(); }
@@ -1008,14 +1087,12 @@ public partial class Panel : Window
             await PrepareModelsAsync();
     }
 
-    private void ApplyPreferences(Preferences value, string? key)
+    private void ApplyPreferences(Preferences value)
     {
         var previous = preferences;
         hotkeys!.Update(value.RecordShortcut, value.ScreenshotShortcut, value.HistoryShortcut);
         try
         {
-            if (key is not null)
-                keys.Save(key);
             if (value.LaunchAtLogin != previous.LaunchAtLogin)
                 Desktop.LaunchAtLogin(value.LaunchAtLogin);
             store.SavePreferences(value);
@@ -1061,10 +1138,9 @@ public partial class Panel : Window
         await lifetime.CancelAsync();
         if (phase == Phase.Recording)
             EndRecordingListeners();
-        if (screenshot is not null)
-            await screenshot;
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
+        await WaitForAttachmentsAsync();
         if (work is not null)
         {
             try { await work; }
@@ -1114,6 +1190,7 @@ public partial class Panel : Window
         try { store.SavePreferences(preferences); }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
+        catch (System.Security.Cryptography.CryptographicException) { }
     }
 
     private async void PanelKeyDown(object sender, KeyEventArgs e)
@@ -1166,13 +1243,13 @@ public partial class Panel : Window
         TranslateButton.Visibility = Visible((recording || CanStart) && preferences.TargetLanguage.Length > 0);
         var translate = recording ? pending?.TargetLanguage.Length > 0 : !skipTranslation;
         TargetLabel.Text = translate && preferences.TargetLanguage.Length > 0
-            ? " " + preferences.TargetLanguage[..2].ToUpperInvariant() : "";
+            ? " " + preferences.TargetLanguage[..Math.Min(2, preferences.TargetLanguage.Length)].ToUpperInvariant() : "";
         TranslateButton.ToolTip = translate ? T.Format("TranslateOn", Core.Language.NameOf(preferences.TargetLanguage)) : T.Get("TranslateOff");
         SetHighlight(TranslateButton, translate);
         OpenFileButton.Visibility = Visible(CanStart);
         SendButton.Visibility = Visible(ready && result is not null && preferences.EnableAutomation);
         CopyTextButton.Visibility = Visible(ready && result is not null);
-        CopyImagesButton.Visibility = Visible(ready && result?.Screenshots.Any(File.Exists) == true);
+        CopyImagesButton.Visibility = Visible(ready && result?.Screenshots.Length > 0);
         PreviousButton.Visibility = NextButton.Visibility = Visible(ready && history.Count > 1);
         PreviousButton.IsEnabled = historyIndex < history.Count - 1;
         NextButton.IsEnabled = historyIndex > 0;

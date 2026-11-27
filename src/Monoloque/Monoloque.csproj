@@ -27,4 +27,12 @@
           Condition="Exists('$(PkgMicrosoft_AI_Foundry_Local_WinML)/LICENSE.txt')"
           Link="LICENSE-Foundry-SDK.txt" CopyToPublishDirectory="Always" />
   </ItemGroup>
+  <!-- Both hosts use the same managed assembly. Only the setup host can download models. -->
+  <Target Name="CopyModelSetupHost" AfterTargets="Build" Condition="Exists('$(TargetDir)Monoloque.exe')">
+    <Copy SourceFiles="$(TargetDir)Monoloque.exe" DestinationFiles="$(TargetDir)Monoloque.ModelSetup.exe"
+          SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishModelSetupHost" AfterTargets="Publish">
+    <Copy SourceFiles="$(PublishDir)/Monoloque.exe" DestinationFiles="$(PublishDir)/Monoloque.ModelSetup.exe" />
+  </Target>
 </Project>

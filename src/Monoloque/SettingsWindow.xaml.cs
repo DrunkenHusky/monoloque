@@ -12,16 +12,16 @@ namespace Monoloque;
 public partial class SettingsWindow : Window
 {
     private readonly Preferences original;
-    private readonly bool hasKey;
-    private readonly Action<Preferences, string?> apply;
+    private readonly Action<Preferences> apply;
     private bool autoCopyTouched;
     public bool PrepareRequested { get; private set; }
 
-    internal SettingsWindow(Preferences prefs, bool hasKey, Action<Preferences, string?> apply)
+    internal SettingsWindow(Preferences prefs, Action<Preferences> apply)
     {
         InitializeComponent();
+        Desktop.ProtectTextCopy(this);
+        SourceInitialized += (_, _) => Desktop.ProtectFromCapture(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         original = prefs;
-        this.hasKey = hasKey;
         this.apply = apply;
         VersionText.Text = typeof(SettingsWindow).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
@@ -33,10 +33,6 @@ public partial class SettingsWindow : Window
         LoadMics(prefs.Microphone);
         LimitBox.Text = prefs.MaxMinutes.ToString(CultureInfo.InvariantCulture);
         PolishBox.IsChecked = prefs.Polish;
-        CloudBox.IsChecked = prefs.UseCloud;
-        ConsentBox.IsChecked = prefs.CloudConsent;
-        KeyState.Text = hasKey ? T.Get("KeyStored") : "";
-        DeleteKeyBox.IsEnabled = hasKey;
 
         TopBox.IsChecked = prefs.AlwaysOnTop;
         LoginBox.IsChecked = prefs.LaunchAtLogin;
@@ -63,8 +59,6 @@ public partial class SettingsWindow : Window
         NoteBox.Text = prefs.Context;
         ShotNoteBox.Text = prefs.ScreenshotNote;
         AutomationBox.IsChecked = prefs.EnableAutomation;
-        SendBox.Text = prefs.SendTo;
-        HookBox.Text = prefs.AfterCopy;
     }
 
     private void LoadMics(string selected)
@@ -94,32 +88,15 @@ public partial class SettingsWindow : Window
             SystemShotFolderBox.Text = selected;
     }
 
-    private void ChooseSendTarget(object sender, RoutedEventArgs e)
-    {
-        if (ChooseTarget() is { } selected)
-            SendBox.Text = selected;
-    }
-
-    private void ChooseCopyHook(object sender, RoutedEventArgs e)
-    {
-        if (ChooseTarget() is { } selected)
-            HookBox.Text = selected;
-    }
-
     internal static string? SelectFolder(Window owner, string folder)
     {
         var dialog = new OpenFolderDialog
         {
-            InitialDirectory = Directory.Exists(folder) ? folder : Desktop.Downloads,
+            InitialDirectory = LocalPath.IsLocal(folder) && Directory.Exists(folder) ? folder : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            AddToRecent = false,
             Title = T.Get("Choose")
         };
         return dialog.ShowDialog(owner) == true ? dialog.FolderName : null;
-    }
-
-    private string? ChooseTarget()
-    {
-        var dialog = new OpenFileDialog { Filter = "Automation (*.exe;*.ps1)|*.exe;*.ps1" };
-        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
     private void SaveClick(object sender, RoutedEventArgs e) => Save(prepare: false);
@@ -127,15 +104,6 @@ public partial class SettingsWindow : Window
 
     private void Save(bool prepare)
     {
-        var key = DeleteKeyBox.IsChecked == true ? "" :
-            string.IsNullOrWhiteSpace(KeyBox.Password) ? null : KeyBox.Password.Trim();
-        var wantCloud = CloudBox.IsChecked == true;
-        if (wantCloud && (ConsentBox.IsChecked != true || (key is null ? !hasKey : key.Length == 0)))
-        {
-            ErrorText.Text = T.Get("ConsentRequired");
-            return;
-        }
-
         if (!int.TryParse(LimitBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out var limit) || limit is < 1 or > 60)
         {
             ErrorText.Text = T.Get("InvalidLimit");
@@ -149,8 +117,6 @@ public partial class SettingsWindow : Window
             Microphone = MicrophoneBox.SelectedValue as string ?? "",
             MaxMinutes = limit,
             Polish = PolishBox.IsChecked == true,
-            UseCloud = wantCloud,
-            CloudConsent = ConsentBox.IsChecked == true,
             AlwaysOnTop = TopBox.IsChecked == true,
             LaunchAtLogin = LoginBox.IsChecked == true,
             Sounds = SoundsBox.IsChecked == true,
@@ -169,14 +135,14 @@ public partial class SettingsWindow : Window
             IncludeClipboard = ClipboardBox.IsChecked == true,
             Context = NoteBox.Text.Trim(),
             ScreenshotNote = ShotNoteBox.Text.Trim(),
-            EnableAutomation = AutomationBox.IsChecked == true,
-            SendTo = SendBox.Text.Trim().Trim('"'),
-            AfterCopy = HookBox.Text.Trim().Trim('"')
+            EnableAutomation = AutomationBox.IsChecked == true
         };
 
-        if (new[] { value.SendTo, value.AfterCopy }.Any(path => path.Length > 0 && !Automation.ValidTarget(path)))
+        if (value.ScreenshotFolder.Length > 0 && !LocalPath.IsLocal(value.ScreenshotFolder) ||
+            value.IncludeSystemScreenshots && !LocalPath.IsLocal(value.SystemScreenshotFolder.Length == 0
+                ? Desktop.WindowsScreenshots : value.SystemScreenshotFolder))
         {
-            ErrorText.Text = T.Get("BadAutomationTarget");
+            ErrorText.Text = T.Get("LocalFolderRequired");
             return;
         }
 
@@ -195,12 +161,12 @@ public partial class SettingsWindow : Window
 
         try
         {
-            apply(value, key);
+            apply(value);
             PrepareRequested = prepare;
             DialogResult = true;
         }
         catch (Exception error) when (error is FormatException or System.ComponentModel.Win32Exception or
-            IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            IOException or UnauthorizedAccessException)
         {
             ErrorText.Text = error.Message;
         }

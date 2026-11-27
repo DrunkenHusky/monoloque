@@ -32,10 +32,10 @@ jobs:
       ARCH: ${{ matrix.arch }}
       DOTNET_NOLOGO: 1
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
 
@@ -69,7 +69,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.semver }}
         run: |
           $project = 'src/Monoloque/Monoloque.csproj'
-          dotnet restore $project --locked-mode "-p:RuntimeIdentifier=win-$env:ARCH" -p:SelfContained=true
+          dotnet restore $project --locked-mode "-p:RuntimeIdentifier=win-$env:ARCH" -p:SelfContained=true -p:NuGetAudit=true -p:NuGetAuditMode=all
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish $project --no-restore -c Release -r "win-$env:ARCH" --self-contained true `
             -p:ContinuousIntegrationBuild=true "-p:Version=$env:VERSION" -o artifacts/app
@@ -80,9 +80,9 @@ jobs:
           VERSION: ${{ steps.version.outputs.semver }}
           FILE_VERSION: ${{ steps.version.outputs.file_version }}
         run: |
-          $compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.3.exe'
-          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' -OutFile $compilerSetup
-          if ((Get-FileHash $compilerSetup -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b') {
+          $compilerSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $compilerSetup
+          if ((Get-FileHash $compilerSetup -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
             throw 'Inno Setup download did not match its pinned SHA-256'
           }
           $inno = Join-Path $env:RUNNER_TEMP 'inno'
@@ -100,15 +100,30 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
           $exe = (Get-ChildItem 'artifacts/installers' -Filter '*.exe').FullName
           $setup = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
           if ($setup.ExitCode) { throw "Monoloque installation failed ($($setup.ExitCode))" }
+          $binary = Join-Path $dir 'Monoloque.exe'
+          $rule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -PolicyStore ActiveStore
+          if (@($rule).Count -ne 1 -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Outbound') {
+            throw 'Installer did not create the expected outbound firewall rule'
+          }
+          Disable-NetFirewallRule -DisplayName "Monoloque Offline ($binary)"
+          try {
+            $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
+            if ($test.ExitCode -ne 1) { throw 'App failed to reject missing outbound protection' }
+          } finally {
+            Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" | Enable-NetFirewallRule
+          }
+          $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
+          if ($test.ExitCode) { throw 'App failed to recognize its installed firewall rule' }
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-smoke.txt'
           $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--smoke-test', """$report""") -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
           if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows smoke test failed ($($app.ExitCode))" }
 
-      - name: Verify real local transcription and translation
+      - name: Verify real offline transcription and translation
         if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
         shell: pwsh
         run: |
@@ -118,10 +133,17 @@ jobs:
             throw 'Voice sample checksum mismatch'
           }
           $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $app = Join-Path $dir 'Monoloque.exe'
+          $modelRoot = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Monoloque'
+          $prepareReport = Join-Path $env:RUNNER_TEMP 'monoloque-provision.txt'
+          $prepare = Start-Process (Join-Path $dir 'Monoloque.ModelSetup.exe') -ArgumentList '--prepare' `
+            -RedirectStandardOutput $prepareReport -Wait -PassThru
+          if (Test-Path $prepareReport) { Get-Content $prepareReport }
+          if ($prepare.ExitCode) { throw "Model provisioning failed ($($prepare.ExitCode))" }
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-models.txt'
-          $app = Start-Process (Join-Path $dir 'Monoloque.exe') -ArgumentList @('--model-test', """$report""", """$sample""") -Wait -PassThru
+          $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"") -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
-          if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows model test failed ($($app.ExitCode))" }
+          if ($test.ExitCode -or !(Test-Path $report)) { throw "Offline model test failed ($($test.ExitCode))" }
 
       - name: Render UI previews from the installed application
         if: matrix.arch == 'x64'
@@ -135,7 +157,20 @@ jobs:
             throw "Screenshot rendering failed ($($app.ExitCode))"
           }
 
-      - uses: actions/upload-artifact@v6
+      - name: Verify the uninstaller removes the executable's firewall rule
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
+          $uninstaller = (Get-ChildItem $dir -Filter 'unins*.exe' -File).FullName
+          $remove = Start-Process $uninstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($remove.ExitCode) { throw "Uninstall failed ($($remove.ExitCode))" }
+          $binary = Join-Path $dir 'Monoloque.exe'
+          if ((Test-Path $binary) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -ErrorAction SilentlyContinue)) {
+            throw 'Uninstall left the executable or its firewall rule behind'
+          }
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: matrix.arch == 'x64'
         with:
           name: windows-ui-previews
@@ -150,7 +185,7 @@ jobs:
           $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -Encoding ascii "$($exe.FullName).sha256"
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: Monoloque-${{ steps.version.outputs.semver }}-win-${{ matrix.arch }}
           path: artifacts/installers/
@@ -166,10 +201,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: installers
           pattern: Monoloque-*-win-*
@@ -178,11 +213,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          assets=()
           for arch in x64 arm64; do
             file="Monoloque-${GITHUB_REF_NAME#v}-win-$arch-setup.exe"
-            (cd installers && sha256sum --check "$file.sha256")
+            (cd installers && sha256sum "$file" | diff - <(tr -d '\r' < "$file.sha256"))
+            assets+=("installers/$file" "installers/$file.sha256")
           done
           extra=()
           if [[ "${GITHUB_REF_NAME#v}" == *-* ]]; then extra+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" installers/* --verify-tag --title "Monoloque $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "Monoloque $GITHUB_REF_NAME" \
             --notes-file packaging/release-notes.md "${extra[@]}"
