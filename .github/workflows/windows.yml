@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       test_models:
-        description: Run real local speech and translation on the x64 Windows runner
+        description: Run real local speech and translation on each native Windows runner
         type: boolean
         default: false
 
@@ -22,12 +22,16 @@ concurrency:
 jobs:
   build:
     name: Windows ${{ matrix.arch }}
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        arch: [x64, arm64]
+        include:
+          - arch: x64
+            runner: windows-2025
+          - arch: arm64
+            runner: windows-11-arm
     env:
       ARCH: ${{ matrix.arch }}
       DOTNET_NOLOGO: 1
@@ -96,9 +100,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Install and exercise the published app on Windows
-        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) {
+            throw "Expected a native $env:ARCH Windows runner"
+          }
           $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
           Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
           $exe = (Get-ChildItem 'artifacts/installers' -Filter '*.exe').FullName
@@ -123,7 +129,7 @@ jobs:
           if ($app.ExitCode -or !(Test-Path $report)) { throw "Windows smoke test failed ($($app.ExitCode))" }
 
       - name: Verify real offline transcription and translation
-        if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.test_models
         shell: pwsh
         run: |
           $sample = Join-Path $env:RUNNER_TEMP 'sample.wav'
@@ -157,7 +163,6 @@ jobs:
           }
 
       - name: Verify the uninstaller removes the executable's firewall rule
-        if: matrix.arch == 'x64'
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'

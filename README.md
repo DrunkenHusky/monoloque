@@ -74,7 +74,7 @@ Start-Process $app -ArgumentList "--action send --output `"$ziel`"" -Wait
 
 ## Builds und Versionen
 
-Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Auf dem x64-Windows-Runner installiert und prüft er die App. Ein Tag wie `v0.2.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
+Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Er installiert und prüft die App jeweils auf einem Windows-Runner der passenden Architektur. Ein Tag wie `v0.2.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
 
 ```powershell
 dotnet restore Monoloque.sln --locked-mode
