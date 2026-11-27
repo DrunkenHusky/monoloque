@@ -22,11 +22,12 @@ internal static class Program
             catch (InvalidOperationException) { return 1; }
         }
         if (args is ["--smoke-test", var report])
-            return SmokeTest.Run(report);
+            return Core.LocalPath.IsLocal(report) ? SmokeTest.Run(report) : 2;
         if (args is ["--model-test", var modelReport, var sample, var cacheDirectory])
-            return SmokeTest.RunModels(modelReport, cacheDirectory, sample);
+            return Core.LocalPath.IsLocal(modelReport) && Core.LocalPath.IsLocal(cacheDirectory) && Core.MediaImport.Accepts(sample)
+                ? SmokeTest.RunModels(modelReport, cacheDirectory, sample) : 2;
         if (args is ["--capture-previews", var previews])
-            return AppPreviews.Export(previews);
+            return Core.LocalPath.IsLocal(previews) ? AppPreviews.Export(previews) : 2;
 
         var background = args is ["--background"];
         var action = args.Length is 2 or 4 && args[0] == "--action" ? args[1] : null;

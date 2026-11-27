@@ -73,6 +73,9 @@ end;
 function HasRule(const RequireBlock: Boolean): Boolean;
 var
   Policy, Rule: Variant;
+  Enabled: Boolean;
+  Direction, Action, Profiles, Protocol: Integer;
+  RemoteAddresses, LocalAddresses, InterfaceTypes: String;
 begin
   Result := False;
   try
@@ -83,10 +86,18 @@ begin
       Result := True;
       Exit;
     end;
-    Result := Rule.Enabled and (Rule.Direction = 2) and (Rule.Action = 0) and
-      ((Rule.Profiles and 7) = 7) and (Rule.Protocol = 256) and
-      (Rule.RemoteAddresses = '*') and (Rule.LocalAddresses = '*') and
-      (CompareText(Rule.InterfaceTypes, 'All') = 0);
+    Enabled := Rule.Enabled;
+    Direction := Rule.Direction;
+    Action := Rule.Action;
+    Profiles := Rule.Profiles;
+    Protocol := Rule.Protocol;
+    RemoteAddresses := Rule.RemoteAddresses;
+    LocalAddresses := Rule.LocalAddresses;
+    InterfaceTypes := Rule.InterfaceTypes;
+    Result := Enabled and (Direction = 2) and (Action = 0) and
+      ((Profiles and 7) = 7) and (Protocol = 256) and
+      (RemoteAddresses = '*') and (LocalAddresses = '*') and
+      (CompareText(InterfaceTypes, 'All') = 0);
   except
     { A fresh installation has no matching rule. }
   end;

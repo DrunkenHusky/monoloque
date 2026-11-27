@@ -39,7 +39,7 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             token.ThrowIfCancellationRequested();
             return new(result, draft.IncludeContext ? prefs.Context : "",
                 draft.IncludeClipboard ? draft.CopiedItems.ToArray() : [],
-                draft.Screenshots.Where(File.Exists).ToArray(), prefs.ScreenshotNote,
+                draft.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray(), prefs.ScreenshotNote,
                 textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice);
         }
         finally { DraftStore.TryDeleteWork(work); }

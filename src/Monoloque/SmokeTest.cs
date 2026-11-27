@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
 using Monoloque.Core;
 using Microsoft.AI.Foundry.Local;
 using Monoloque.Windows;
@@ -162,6 +163,8 @@ internal static class SmokeTest
             Check(translation.Text.Contains("Morgen", StringComparison.OrdinalIgnoreCase), "Real translation");
             File.AppendAllLines(report, [FormattableString.Invariant(
                 $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
+            VerifyInstalledImport(local, sample);
+            File.AppendAllLines(report, ["PASS installed panel imported real media, displayed the transcript and cleared its temporary files"]);
             return 0;
         }
         catch (Exception error)
@@ -169,6 +172,35 @@ internal static class SmokeTest
             File.AppendAllLines(report, [error.ToString()]);
             return 1;
         }
+    }
+
+    private static void VerifyInstalledImport(LocalAi local, string sample)
+    {
+        var folder = Directory.CreateTempSubdirectory("Monoloque-import-");
+        try
+        {
+            new DraftStore(folder.FullName).SavePreferences(new Preferences { Language = "en", AutoCopy = "deny" });
+            var panel = new Panel(folder.FullName, forTests: true, inference: local);
+            var frame = new DispatcherFrame();
+            var operation = panel.Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    panel.Show();
+                    await panel.ProcessFileAsync(sample);
+                    var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
+                    Check(preview.IsVisible && preview.Text.Contains("country", StringComparison.OrdinalIgnoreCase),
+                        "Installed import displays the real transcript");
+                    Check(!File.Exists(Path.Combine(folder.FullName, "pending.json")) &&
+                          !Directory.EnumerateDirectories(folder.FullName, "processing-*").Any(), "Completed import cleanup");
+                    panel.Hide();
+                }
+                finally { frame.Continue = false; }
+            }).Task.Unwrap();
+            Dispatcher.PushFrame(frame);
+            operation.GetAwaiter().GetResult();
+        }
+        finally { DraftStore.TryDeleteWork(folder.FullName); }
     }
 
     private static void VerifyPrivateRecording(string root, byte[] audio, WaveFormat format)

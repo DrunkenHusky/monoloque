@@ -49,18 +49,20 @@ public partial class Panel : Window
     private bool skipContext;
     private bool draggingFile;
     private bool settingsOpen;
+    private bool prompting;
+    private int displayedSecond;
     private bool closing;
     private string detail = "";
     private string? statusOverride;
     private string? lastProgress;
 
     private Dictation? Selected => history.Count > 0 ? history[historyIndex] : null;
-    private bool CanStart => !settingsOpen && !closing && workCancellation is null && (phase is Phase.Idle or Phase.Ready);
+    private bool CanStart => !settingsOpen && !prompting && !closing && workCancellation is null && (phase is Phase.Idle or Phase.Ready);
 
-    internal Panel(string folder, bool forTests = false)
+    internal Panel(string folder, bool forTests = false, LocalAi? inference = null)
     {
         store = new(folder);
-        local = new(folder);
+        local = inference ?? new LocalAi(folder);
         pipeline = new(local, store);
         preferences = store.LoadPreferences();
         T.Apply(preferences.UiLanguage);
@@ -234,6 +236,9 @@ public partial class Panel : Window
 
         if (interactive)
             AskAboutAutoCopy();
+        if (!CanStart)
+            return false;
+        var previousPhase = phase;
         var next = CreateDraft();
         MicrophoneCapture? input = null;
         try
@@ -263,6 +268,13 @@ public partial class Panel : Window
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or COMException or InvalidOperationException or
             System.Security.Cryptography.CryptographicException)
         {
+            if (microphone is not null && microphone == input)
+            {
+                EndRecordingListeners();
+                microphone = null;
+                draft = null;
+                phase = previousPhase;
+            }
             input?.Dispose();
             SafeDiscard(next);
             detail = T.Get("MicError");
@@ -306,9 +318,16 @@ public partial class Panel : Window
 
     private bool Confirm(string message)
     {
-        ShowPanel(activate: true);
-        return MessageBox.Show(this, T.Get(message), "Monoloque", MessageBoxButton.YesNo,
-            MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        if (prompting || closing)
+            return false;
+        prompting = true;
+        try
+        {
+            ShowPanel(activate: true);
+            return MessageBox.Show(this, T.Get(message), "Monoloque", MessageBoxButton.YesNo,
+                MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }
+        finally { prompting = false; }
     }
 
     private Draft CreateDraft() => new()
@@ -322,16 +341,15 @@ public partial class Panel : Window
     private async Task ObserveMicrophoneAsync(MicrophoneCapture input)
     {
         try { await input.Completion; }
-        catch (Exception) when (phase != Phase.Recording || microphone != input) { }
-        catch (Exception)
-        {
-            phase = Phase.Failed;
-            EndRecordingListeners();
-            input.Dispose();
-            microphone = null;
-            detail = T.Get("MicError");
-            Render();
-        }
+        catch (Exception) { /* StopAsync reports a requested stop; here we handle device loss. */ }
+        if (closing || phase != Phase.Recording || microphone != input)
+            return;
+        phase = Phase.Failed;
+        EndRecordingListeners();
+        microphone = null;
+        input.Dispose();
+        detail = T.Get("MicError");
+        Render();
     }
 
     private void Tick(object? sender, EventArgs e)
@@ -340,7 +358,8 @@ public partial class Panel : Window
             return;
 
         LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
-        UpdateRecordingStatus();
+        if (displayedSecond != (int)elapsed.Elapsed.TotalSeconds)
+            UpdateRecordingStatus();
         if (elapsed.Elapsed.TotalMinutes >= preferences.MaxMinutes)
             _ = StopAsync();
     }
@@ -395,6 +414,8 @@ public partial class Panel : Window
         {
             phase = Phase.Busy;
             await WaitForAttachmentsAsync();
+            if (closing)
+                return;
             store.SaveDraft(pending);
             await RunWorkAsync(async (progress, token) =>
             {
@@ -878,7 +899,7 @@ public partial class Panel : Window
         }
     }
 
-    private async Task ProcessFileAsync(string path)
+    internal async Task ProcessFileAsync(string path)
     {
         if (!CanStart)
             return;
@@ -889,6 +910,8 @@ public partial class Panel : Window
             return;
         }
         AskAboutAutoCopy();
+        if (!CanStart)
+            return;
         var defaults = CreateDraft();
         draft = new Draft
         {
@@ -1069,7 +1092,7 @@ public partial class Panel : Window
 
     private async Task SettingsAsync()
     {
-        if (settingsOpen || phase is Phase.Recording or Phase.Busy)
+        if (settingsOpen || prompting || closing || phase is Phase.Recording or Phase.Busy)
             return;
 
         ShowPanel(activate: true);
@@ -1284,7 +1307,8 @@ public partial class Panel : Window
 
     private void UpdateRecordingStatus()
     {
-        StatusText.Text = T.Get("Recording") + $" · {(int)elapsed.Elapsed.TotalMinutes}:{elapsed.Elapsed.Seconds:00}";
+        displayedSecond = (int)elapsed.Elapsed.TotalSeconds;
+        StatusText.Text = T.Get("Recording") + $" · {displayedSecond / 60}:{displayedSecond % 60:00}";
         DetailText.Text = detail.Length == 0 ? T.Get("Stop") + " · " + preferences.RecordShortcut : detail;
         DetailText.ToolTip = DetailText.Text;
     }
