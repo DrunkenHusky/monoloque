@@ -18,7 +18,7 @@ internal static class ModelSetup
     // This entry point receives no recordings, preferences, cache paths or other input from the UI.
     public static async Task<int> RunHostAsync(string[] args)
     {
-        if (!IsHelperProcess || args is not ["--prepare" or "--prepare-ryzen"])
+        if (!IsHelperProcess || args is not ["--prepare" or "--prepare-ryzen" or "--prepare-medium" or "--prepare-speech" or "--prepare-speech-medium"])
             return 2;
 
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
@@ -45,11 +45,13 @@ internal static class ModelSetup
                 }
             }
 
+            var medium = args[0].EndsWith("-medium", StringComparison.Ordinal);
+            var translation = !args[0].StartsWith("--prepare-speech", StringComparison.Ordinal);
             if (args is ["--prepare-ryzen"] || RyzenSpeech.IsRyzenAi)
-                await RyzenModelSetup.PrepareAsync(root, Report, CancellationToken.None);
+                await RyzenModelSetup.PrepareAsync(root, medium, translation, Report, CancellationToken.None);
             if (args is ["--prepare-ryzen"])
                 return 0;
-            var label = await local.PrepareAsync(includeText: true, Report, CancellationToken.None);
+            var label = await local.PrepareAsync(translation, Report, CancellationToken.None);
             Console.WriteLine(ReadyPrefix + SafeLine(RyzenSpeech.IsRyzenAi ? "AMD Whisper · " + label : label));
             return 0;
         }
@@ -62,7 +64,7 @@ internal static class ModelSetup
     private static string SafeLine(string value) =>
         new(value.Take(MaxLineLength - ProgressPrefix.Length).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
-    public static async Task<string> PrepareAsync(Action<string> progress, CancellationToken token)
+    public static async Task<string> PrepareAsync(bool medium, bool translation, Action<string> progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var path = Path.Combine(AppContext.BaseDirectory, HelperName);
@@ -77,7 +79,7 @@ internal static class ModelSetup
             RedirectStandardOutput = true,
             StandardOutputEncoding = Encoding.UTF8
         };
-        info.ArgumentList.Add("--prepare");
+        info.ArgumentList.Add((translation ? "--prepare" : "--prepare-speech") + (medium ? "-medium" : ""));
         using var child = Process.Start(info) ?? throw new InvalidOperationException(T.Get("SetupFailed"));
         // Redirected pipe reads on Windows can stay blocked until the child writes again.
         // Terminate it immediately on cancellation to unblock the reader as well.

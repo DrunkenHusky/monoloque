@@ -5,10 +5,12 @@ using Monoloque.Windows;
 
 namespace Monoloque.Core;
 
+internal sealed record SpeechPart(string Text, string Engine, string Language);
+
 internal sealed class LocalAi(string dataFolder) : IDisposable
 {
-    private const string SpeechModel = "whisper-small";
-    private const string TextModel = "qwen2.5-1.5b";
+    internal const string SpeechModel = "whisper-small";
+    internal const string TextModel = "qwen2.5-1.5b";
     private readonly Dictionary<string, IModel> loaded = new();
     private readonly HashSet<string> failedVariants = [];
     private readonly SemaphoreSlim modelGate = new(1);
@@ -99,7 +101,59 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         finally { modelGate.Release(); }
     }
 
-    public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token)
+    // Inspect installed files without loading model weights, opening the microphone or provisioning.
+    public async Task<(bool Speech, bool Translation)> CheckInstallationAsync(bool medium, bool inspectTranslation, bool allowCpuTranslation, CancellationToken token, bool automaticLanguage = false)
+    {
+        token.ThrowIfCancellationRequested();
+        OfflinePolicy.RequireProtection();
+        bool speech = false, translation = false;
+        if (RyzenSpeech.IsRyzenAi)
+        {
+            var native = new RyzenSpeech(dataFolder, medium);
+            if ((native.InstalledWorker("npu") ?? native.InstalledWorker("vulkan")) is { } worker)
+            {
+                OfflinePolicy.RequireProtection(worker);
+                speech = true;
+            }
+        }
+        if (inspectTranslation && RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder))
+        {
+            OfflinePolicy.RequireProtection(VulkanTranslation.Worker);
+            translation = true;
+        }
+        if (speech && (translation || !inspectTranslation)) return (true, translation);
+
+        var cacheRoot = Path.Combine(dataFolder, "ai");
+        if (!LocalPath.IsLocal(cacheRoot)) throw new IOException(T.Get("LocalDataRequired"));
+        if (!Directory.Exists(cacheRoot)) return (speech, translation);
+        var manager = await InitializeAsync(provisioning: false, token);
+        var catalog = await manager.GetCatalogAsync(token);
+        foreach (var model in await catalog.GetCachedModelsAsync(token))
+        {
+            token.ThrowIfCancellationRequested();
+            if ((model.Alias != SpeechModel || speech) && (model.Alias != TextModel || !inspectTranslation || translation))
+                continue;
+            if (medium && model.Alias == SpeechModel) continue;
+            if (model.Alias == TextModel && !allowCpuTranslation && !Accelerated(model))
+                continue;
+            var path = await model.GetPathAsync(token);
+            if (LocalPath.IsLocal(path) && Directory.Exists(path) &&
+                Directory.EnumerateFiles(path, "*.onnx", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline
+                }).Any(file => new FileInfo(file).Length > 0))
+            {
+                if (model.Alias == SpeechModel) speech = true;
+                else translation = true;
+            }
+            if (speech && (translation || !inspectTranslation)) break;
+        }
+        if (automaticLanguage && speech && !SpeechLanguage.Installed)
+            throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
+        return (speech, translation);
+    }
+
+    public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token, bool medium = false)
     {
         var folder = Path.Combine(dataFolder, $"processing-{Guid.NewGuid():N}");
         if (!LocalPath.IsLocal(folder)) throw new IOException(T.Get("LocalDataRequired"));
@@ -111,7 +165,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             using (var output = File.Create(file))
                 await sample.CopyToAsync(output, token);
             var start = System.Diagnostics.Stopwatch.StartNew();
-            var result = await TranscribeAsync([file], "de", progress, token);
+            var result = await TranscribeAsync([file], "de", progress, token, medium);
             if (!result.Text.Contains("dich", StringComparison.OrdinalIgnoreCase) ||
                 !result.Text.Contains("erzähl", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(T.Get("SpeechCheckFailed"));
@@ -124,52 +178,69 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
     }
 
-    public async Task<(string Text, string Engine)> TranscribeAsync(
-        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token)
+    internal RyzenSpeech? CreateSpeechSession(bool medium) => RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder, medium) : null;
+
+    public async Task<SpeechPart> TranscribeAsync(
+        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token, bool medium = false, RyzenSpeech? session = null)
     {
         OfflinePolicy.RequireProtection();
         var parts = new List<string>();
         var engines = new List<string>();
-        var native = RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder) : null;
+        var languages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var native = session ?? CreateSpeechSession(medium);
         var index = 0;
         foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
             index++;
             var accelerated = native is null ? null : await native.TryAsync(file, language, index, progress, token);
+            var source = language;
+            if (accelerated is null && source.Length == 0)
+                source = SpeechLanguage.Detect(file, token);
             var part = accelerated ?? await UseModelAsync(SpeechModel, progress, token, async model =>
             {
                 var client = await model.GetAudioClientAsync(token);
-                client.Settings.Language = string.IsNullOrEmpty(language) ? null : Language.SpeechCode(language);
+                client.Settings.Language = Language.SpeechCode(source);
                 client.Settings.Temperature = 0;
                 var engine = Label(model);
                 progress(T.Format("ProgressSpeech", engine, index));
-                return (Text: (await client.TranscribeAudioAsync(file, token)).Text, Engine: engine);
+                var response = await client.TranscribeAudioAsync(file, token);
+                return new SpeechPart(response.Text, engine, source);
             });
             if (!string.IsNullOrWhiteSpace(part.Text))
+            {
                 parts.Add(part.Text.Trim());
+                var code = Language.Normalize(language.Length > 0 ? language : part.Language);
+                if (code.Length > 0) languages.Add(code);
+            }
             if (!engines.Contains(part.Engine))
                 engines.Add(part.Engine);
         }
         if (parts.Count == 0)
             throw new InvalidDataException(T.Get("NoSpeech"));
         var engineLabel = string.Join(" / ", engines);
-        return (string.Join(" ", parts), native?.FallbackReason is { } reason ? engineLabel + " · " + reason : engineLabel);
+        return new(string.Join(" ", parts), native?.FallbackReason is { } reason ? engineLabel + " · " + reason : engineLabel,
+            languages.Count > 1 ? "mul" : languages.FirstOrDefault() ?? "");
     }
 
+    internal static bool Accelerated(IModel model) => model.Info.Runtime?.DeviceType is DeviceType.NPU or DeviceType.GPU;
+
     public async Task<(string Text, string Engine)> TransformAsync(
-        string text, string target, Action<string> progress, CancellationToken token)
+        string text, string target, Action<string> progress, CancellationToken token, bool allowCpu = true, WritingAction? action = null, string personalStyle = "")
     {
         OfflinePolicy.RequireProtection();
         string engine = "";
-        var transformed = await TextProcessing.TransformAsync(text, target, (instruction, transcript) =>
-            UseModelAsync(TextModel, progress, token, async model =>
+        var tryAccelerators = true;
+        var tryVulkan = RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder);
+        async Task<string> Generate(string instruction, string transcript)
+        {
+            Task<string> Foundry(bool acceleratedOnly) => UseModelAsync(TextModel, progress, token, async model =>
             {
                 engine = Label(model);
                 progress(T.Format("ProgressTranslate", engine));
                 var client = await model.GetChatClientAsync(token);
-                client.Settings.Temperature = 0.15f;
-                client.Settings.MaxTokens = 768;
+                client.Settings.Temperature = 0;
+                client.Settings.MaxTokens = action is null ? 768 : 2048;
                 var response = await client.CompleteChatAsync(
                     [new ChatMessage { Role = "system", Content = instruction },
                      new ChatMessage { Role = "user", Content = transcript }], token);
@@ -177,13 +248,45 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 if (choice is null || choice.FinishReason is "length" or "content_filter")
                     throw new InvalidDataException(T.Get("ModelOutputError"));
                 return choice.Message.Content ?? "";
-            }));
-        return (transformed, engine);
+            }, acceleratedOnly);
+            if (tryAccelerators)
+            {
+                try { return await Foundry(true); }
+                catch (Exception ex) when (!token.IsCancellationRequested && ex is InvalidOperationException or FoundryLocalException)
+                { tryAccelerators = false; }
+            }
+            if (tryVulkan)
+            {
+                try
+                {
+                    var translated = await VulkanTranslation.GenerateAsync(dataFolder, instruction, transcript, token, action is not null);
+                    engine = "Qwen / Vulkan GPU";
+                    progress(T.Format("ProgressTranslate", engine));
+                    return translated;
+                }
+                catch (Exception ex) when (!token.IsCancellationRequested &&
+                    ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception)
+                { tryVulkan = false; }
+            }
+            if (!allowCpu) throw new InvalidOperationException(T.Get("TranslationHardware"));
+            return await Foundry(false);
+        }
+        if (action is null)
+            return (await TextProcessing.TransformAsync(text, target, Generate), engine);
+
+        // Compose a single document. Generating one email per audio chunk loses the addressee and context.
+        var instruction = $"Writing task: {action.Prompt}\nPreferred writing style: {personalStyle}\n" +
+            (target.Length == 0 ? "Write in the language of the dictated notes. " : $"Write in {target}. ") +
+            "Use only the facts in the dictated notes. Keep names, negations, dates and speaker perspective. " +
+            "Preserve requested paragraph breaks. Return only the finished document.";
+        var document = (await Generate(instruction, text)).Trim();
+        if (document.Length == 0) throw new InvalidDataException(T.Get("ModelOutputError"));
+        return (document, engine);
     }
 
     private Task<TResult> UseModelAsync<TResult>(string alias, Action<string> progress, CancellationToken token,
-        Func<IModel, Task<TResult>> run) => RetryAcceleratorsAsync(
-            () => GetCachedModelAsync(alias, progress, token), m => m.Info.Runtime?.DeviceType,
+        Func<IModel, Task<TResult>> run, bool acceleratedOnly = false) => RetryAcceleratorsAsync(
+            () => GetCachedModelAsync(alias, progress, token, acceleratedOnly), m => m.Info.Runtime?.DeviceType,
             run, async model =>
             {
                 await modelGate.WaitAsync(token);
@@ -213,12 +316,12 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
     }
 
-    private async Task<IModel> GetCachedModelAsync(string alias, Action<string> progress, CancellationToken token)
+    private async Task<IModel> GetCachedModelAsync(string alias, Action<string> progress, CancellationToken token, bool acceleratedOnly)
     {
         await modelGate.WaitAsync(token);
         try
         {
-            if (loaded.TryGetValue(alias, out var existing))
+            if (loaded.TryGetValue(alias, out var existing) && (!acceleratedOnly || Accelerated(existing)))
                 return existing;
             var cacheRoot = Path.Combine(dataFolder, "ai");
             if (!LocalPath.IsLocal(cacheRoot) || !Directory.Exists(cacheRoot))
@@ -228,7 +331,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             var catalog = await manager.GetCatalogAsync(token);
             var cached = await catalog.GetCachedModelsAsync(token);
             Exception? failure = null;
-            foreach (var model in cached.Where(m => m.Alias == alias && !failedVariants.Contains(m.Id))
+            foreach (var model in cached.Where(m => m.Alias == alias && (!acceleratedOnly || Accelerated(m)) && !failedVariants.Contains(m.Id))
                 .OrderBy(m => DeviceRank(m.Info.Runtime?.DeviceType)))
             {
                 token.ThrowIfCancellationRequested();

@@ -1,7 +1,9 @@
-Monoloque 0.3.0 für Windows 11 ab 24H2
+Monoloque 0.4.0 für Windows 11 ab 24H2
 
-- Auf AMD Ryzen AI bitte nach dem Upgrade unter **Einstellungen → Aufnahme → Lokale Modelle vorbereiten** die zusätzlichen Whisper-Dateien laden. Anschließend prüft ein kurzes Offline-Testdiktat den auf diesem PC tatsächlich verwendeten Beschleuniger.
-- Der AMD-Pfad bevorzugt den NPU-Encoder mit CPU-Decoder. Als Ausweichweg steht Vulkan für die GPU bereit. Nach der Erkennung zeigt das Panel den verwendeten Pfad.
-- Fragen bleiben beim Glätten Diktat. Monoloque entfernt Fülllaute direkt im Text und lädt das Textmodell nur für eine gewählte Übersetzung. Nach dem Diktat werden die Modelle freigegeben.
-- Das schwebende Panel ist jetzt 288 statt 432 Anzeigeeinheiten breit. Aufnahmepegel, Verarbeitung, Verlauf und Tastenkürzel bleiben zugänglich.
-- Die unsignierten x64- und ARM64-Installer haben jeweils eine SHA-256-Prüfsumme. Für einen Ryzen-PC ist x64 die passende Datei.
+- Das 252 Anzeigeeinheiten breite Panel nutzt Windows-11-Steuerelemente, ein Mikrofonsymbol mit Tastaturhinweis und ein Stoppsymbol während der Aufnahme.
+- Sofort-Diktat schreibt abschnittsweise in unterstützte Textfelder und Excel-Zellen. Der Verlauf enthält das gesamte Diktat.
+- Neue Zeilen und Absätze lassen sich sprechen. Eigene Schreibaktionen, ein E-Mail-Modus und persönliche Stilvorgaben sind lokal konfigurierbar.
+- Die App prüft die benötigten Modelle vor Aufnahme und Import. Deutsch nach Deutsch überspringt die Übersetzung auch bei automatisch erkanntem Deutsch.
+- Auf Ryzen AI ist Whisper Medium optional. Für Schreibaktionen und Übersetzungen stehen kompatible Foundry-Beschleuniger und ein lokaler Vulkan-Ausweichweg zur Verfügung. CPU-Nutzung für diese Textaufgaben ist dort standardmäßig deaktiviert.
+
+Für den Ryzen AI 7 350 verwende den x64-Installer. Wähle anschließend im Panel den gewünschten Modus und bereite in den Einstellungen die lokalen Modelle vor.

@@ -25,9 +25,25 @@ internal static class SmokeTest
             settings.Show();
             panel.UpdateLayout();
             settings.UpdateLayout();
-            Check(((FrameworkElement)panel.Content).ActualWidth is >= 280 and <= 288 &&
+            Check(((FrameworkElement)panel.Content).ActualWidth is >= 245 and <= 252 &&
                 ((FrameworkElement)panel.Content).ActualHeight <= 100 &&
                 ((FrameworkElement)settings.Content).ActualHeight >= 400, "WPF layout on an initialized desktop window");
+            Check(panel.MainButton.Width == 32 && panel.MainButton.Content == panel.MainGlyph &&
+                System.Windows.Automation.AutomationProperties.GetName(panel.MainButton).Contains(defaults.RecordShortcut),
+                "Compact microphone button exposes its shortcut to assistive technology");
+            var preflightFrame = new DispatcherFrame();
+            var preflight = panel.Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    Check(!await panel.StartRecordingAsync(interactive: false) &&
+                        panel.DetailText.Text.Contains(LocalAi.SpeechModel, StringComparison.OrdinalIgnoreCase) &&
+                        !Directory.EnumerateFiles(root, "*.mqa").Any(), "Missing models block capture before microphone access");
+                }
+                finally { preflightFrame.Continue = false; }
+            }).Task.Unwrap();
+            Dispatcher.PushFrame(preflightFrame);
+            preflight.GetAwaiter().GetResult();
             VerifyClipboardPrivacy(panel, root);
             settings.Close();
             panel.Hide();
@@ -60,7 +76,12 @@ internal static class SmokeTest
                 "Obsolete remote transcription choices are dropped when saving preferences");
 
             migrated.Context = "sensitive context";
+            migrated.PersonalStyle = "Kurze Sätze";
+            migrated.WritingActions = [new() { Name = "Memo", Prompt = "Verfasse eine Notiz" }];
             store.SavePreferences(migrated);
+            var saved = store.LoadPreferences();
+            Check(saved.PersonalStyle == migrated.PersonalStyle && saved.WritingActions.Single().Prompt == "Verfasse eine Notiz",
+                "Personal style and writing prompts survive a restart");
             Check(store.LoadPreferences().Context == migrated.Context &&
                 !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(root, "preferences.json")))
                     .Contains(migrated.Context), "Protected preferences round trip");
@@ -108,6 +129,7 @@ internal static class SmokeTest
                 Check(!File.Exists(scratch), "Temporary audio erased on cancellation");
             }
             VerifyPrivateRecording(root, audio, format);
+            VerifyCellSwitchAndCorrection();
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
 
@@ -118,6 +140,14 @@ internal static class SmokeTest
                 == "Hey, kannst du mir etwas erzählen über dich?", "Dictated questions remain questions");
             Check(TextProcessing.RemoveHesitations("Ich, ich finde das sehr, sehr gut.", "de") ==
                 "Ich finde das sehr, sehr gut.", "Remove a repeated pronoun and retain intentional emphasis");
+            Check(TextProcessing.FormatDictation("Hallo neue Zeile Bis morgen neuer Absatz Danke", "de", true, true)
+                == "Hallo\r\nBis morgen\r\n\r\nDanke", "Dictated newlines and paragraphs");
+            Check(TextProcessing.FormatDictation("Die «neue Zeile» bleibt.", "de", true, true) == "Die «neue Zeile» bleibt.",
+                "Quoted line break command stays literal");
+            Check(Language.Matches("de-CH", "de") && Language.Matches("German", "de") && !Language.Matches("en", "de") &&
+                !new Draft { Language = "de", TargetLanguage = "de" }.NeedsTranslation, "Same-language dictation skips translation");
+            Check(VulkanTranslation.FullOffload().IsMatch("offloaded 29/29 layers to GPU") &&
+                !VulkanTranslation.FullOffload().IsMatch("offloaded 1/29 layers to GPU"), "Require full GPU layer offload");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
             var longText = string.Join(" ", Enumerable.Repeat("Das bleibt in einem Absatz.", 35)) +
@@ -165,6 +195,8 @@ internal static class SmokeTest
             }
             T.Apply("en");
             OfflinePolicy.RequireProtection();
+            var inventory = local.CheckInstallationAsync(false, true, true, timeout.Token).GetAwaiter().GetResult();
+            Check(inventory.Speech && inventory.Translation && local.LoadedModels == 0, "Offline model preflight does not load weights");
             double duration;
             using (var audio = new WaveFileReader(sample))
                 duration = audio.TotalTime.TotalSeconds;
@@ -190,7 +222,9 @@ internal static class SmokeTest
             VerifyInstalledImport(local, sample, "en", "country");
             if (question is not null)
             {
-                VerifyInstalledImport(local, question, "de", "über dich");
+                var automatic = local.TranscribeAsync([question], "", Progress, timeout.Token).GetAwaiter().GetResult();
+                File.AppendAllLines(report, [$"Synthetic question, automatic ASR: {automatic.Language} | {automatic.Text} | Windows language: {OfflineLanguage.Detect(automatic.Text)}"]);
+                VerifyInstalledImport(local, question, "", "über dich", "de");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
             }
             var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
@@ -208,12 +242,12 @@ internal static class SmokeTest
         }
     }
 
-    private static void VerifyInstalledImport(LocalAi local, string sample, string language, string expected)
+    private static void VerifyInstalledImport(LocalAi local, string sample, string language, string expected, string target = "")
     {
         var folder = Directory.CreateTempSubdirectory("Monoloque-import-");
         try
         {
-            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = language, AutoCopy = "deny" });
+            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = language, TargetLanguage = target, AutoCopy = "deny" });
             var panel = new Panel(folder.FullName, forTests: true, inference: local);
             var frame = new DispatcherFrame();
             var operation = panel.Dispatcher.InvokeAsync(async () =>
@@ -224,7 +258,11 @@ internal static class SmokeTest
                     await panel.ProcessFileAsync(sample);
                     var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
                     Check(preview.IsVisible && preview.Text.Contains(expected, StringComparison.OrdinalIgnoreCase),
-                        "Installed import displays the real transcript");
+                        $"Installed fixture import ({language} → {target}) returned “{preview.Text}” ({panel.DetailText.Text})");
+                    if (target.Length > 0)
+                        Check(panel.OriginalButton.Visibility == Visibility.Collapsed &&
+                            !panel.DetailText.Text.Contains("Qwen", StringComparison.OrdinalIgnoreCase),
+                            "Auto-detected German to German does not invoke a text model");
                     Check(!File.Exists(Path.Combine(folder.FullName, "pending.json")) &&
                           !Directory.EnumerateDirectories(folder.FullName, "processing-*").Any(), "Completed import cleanup");
                     panel.Hide();
@@ -235,6 +273,47 @@ internal static class SmokeTest
             operation.GetAwaiter().GetResult();
         }
         finally { DraftStore.TryDeleteWork(folder.FullName); }
+    }
+
+    // Match the Excel automation surface so target switching is tested on runners without Office.
+    internal sealed class TestCell(string address)
+    {
+        public string Address { get; } = address;
+        public bool HasFormula { get; set; }
+        public bool MergeCells { get; set; }
+        public TestSheet Worksheet { get; } = new();
+        private object? content;
+        public object? Value2
+        {
+            get => content;
+            set => content = value is string s && s.StartsWith((char)39) ? s[1..] : value;
+        }
+    }
+
+    internal sealed class TestSheet
+    {
+        public TestBook Parent { get; } = new();
+        public string CodeName => "Sheet1";
+    }
+
+    internal sealed class TestBook { public string FullName => "Book1"; }
+
+    private static void VerifyCellSwitchAndCorrection()
+    {
+        var a = new TestCell("A1");
+        var b = new TestCell("B1");
+        DictationDestination Bind(TestCell cell) => DictationDestination.BindExcelCell((IntPtr)42, cell)!;
+        var first = Bind(a);
+        var second = Bind(b);
+        Check(first.Replace("", "Guten") && second.Replace("", "Freitag"), "First live output in separate cells");
+        Check(first.Matches(Bind(a), "Guten") && !first.Matches(Bind(b), "Guten"), "Keep the original cell identity");
+        Check(first.Replace("Guten", "Guten\r\nTag") && first.Replace("Guten\r\nTag", "Guten\r\nAbend") &&
+            Equals(a.Value2, "Guten\nAbend") && Equals(b.Value2, "Freitag"), "Late multiline correction updates only A1");
+        a.Value2 = "Von Hand";
+        Check(!first.Replace("Guten\r\nAbend", "Guten Tag") && Equals(a.Value2, "Von Hand"), "Retain manual cell changes");
+        b.HasFormula = true;
+        Check(!second.Replace("Freitag", "Samstag") && DictationDestination.BindExcelCell((IntPtr)42, b) is null,
+            "Preserve formulas created during dictation");
     }
 
     private static void VerifyPrivateRecording(string root, byte[] audio, WaveFormat format)
@@ -249,6 +328,13 @@ internal static class SmokeTest
             input.ReadExactly(clear);
             Check(input.Length == testBytes && clear.AsSpan().SequenceEqual(audio.AsSpan(0, testBytes)),
                 "Authenticated audio round trip");
+            input.Position = 65532;
+            var acrossBlock = new byte[16];
+            input.ReadExactly(acrossBlock);
+            Check(acrossBlock.AsSpan().SequenceEqual(audio.AsSpan(65532, 16)), "Live decode seeks across authenticated blocks");
+            input.Position = testBytes - 8;
+            input.ReadExactly(acrossBlock.AsSpan(0, 8));
+            Check(acrossBlock.AsSpan(0, 8).SequenceEqual(audio.AsSpan(testBytes - 8, 8)), "Live decode seeks into the final block");
         }
         // A power loss in the middle of a frame preserves all preceding complete blocks.
         using (var file = File.Open(path, FileMode.Open, FileAccess.ReadWrite))

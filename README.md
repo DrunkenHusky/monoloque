@@ -31,13 +31,28 @@ Alle drei globalen Kürzel sind unter **Einstellungen → Panel** änderbar. Dr�
   <img src="docs/images/verlauf-motiv.webp" width="49%" alt="Der Zwischenablageverlauf lässt sich mit Strg+Alt+V öffnen."/>
 </p>
 
-Die Aufnahmen zeigen die Windows-App mit Beispieldaten.
+Die Screenshots zeigen Monoloque 0.4 unter Windows mit Beispieldaten. Das Panel ist 252 Anzeigeeinheiten breit. Das Mikrofonsymbol startet die Aufnahme, das Stoppsymbol beendet sie.
 
 | Aufnahme | Verarbeitung | Fertiges Diktat |
 | --- | --- | --- |
 | [![Live-Pegel und Aufnahmedauer](docs/images/aufnahme.png)](docs/images/aufnahme.png) | [![Fortschrittsanzeige bei der Spracherkennung](docs/images/verarbeitung.png)](docs/images/verarbeitung.png) | [![Fertiges Diktat mit Kopierfunktion](docs/images/diktat.png)](docs/images/diktat.png) |
 
 [Zwischenablageverlauf ansehen](docs/images/verlauf.png)
+
+## Diktatmodus wählen
+
+Öffne das Menü oben links im Panel.
+
+| Modus | So verwendest du ihn |
+| --- | --- |
+| **Nur diktieren** | Gesprochene Fragen bleiben Fragen. Wähle Deutsch als Eingabesprache, wenn du regelmäßig Deutsch sprichst. Bei automatischer Erkennung überspringt Monoloque die Übersetzung, sobald die erkannte Sprache der Zielsprache entspricht. |
+| **E-Mail** | Diktiere Empfänger, Anlass und gewünschte Aussage. Die lokale Schreibaktion formuliert daraus einen Entwurf. Du kannst das Original im Panel kopieren. |
+| **Eigene Schreibaktion** | Unter **Einstellungen → Schreiben** hinterlegst du Namen, Aufgabenbeschreibung und deinen persönlichen Schreibstil, etwa „Schweizer Rechtschreibung, kurze Sätze, Anrede mit Sie“. Wähle die Aktion vor dem Diktieren im Panel. |
+| **Sofort-Diktat** | Wähle eine Excel-Zelle oder setze den Cursor in ein unterstütztes Textfeld und starte mit **Strg+Alt+Leertaste**. Während du sprichst, erscheint eine erste Fassung, die Monoloque mit weiterem Audio korrigiert. Beim Zellwechsel gehört der nächste Abschnitt zur neuen Zelle. Der Verlauf enthält das gesamte Diktat. |
+
+Sofort-Diktat unterstützt die lokale Excel-Desktop-App und einfache Windows-Textfelder, die den Textwert und die Cursorposition über Windows UI Automation zugänglich machen. Kennwortfelder, Formeln, verbundene Zellen und numerische Zellwerte sind geschützt. Eigene Änderungen beenden die Korrektur des betroffenen Abschnitts. Für andere Eingabefelder steht das Diktat im Verlauf zum Kopieren bereit.
+
+Mit aktivierten Sprachbefehlen beginnt **„neue Zeile“** eine neue Zeile und **„neuer Absatz“** einen Absatz. Die Fülllautentfernung lässt sich separat einschalten. Schreibstil und Aktionsprompt gelten für die ausgewählte Schreibaktion.
 
 ## Was Monoloque kann
 
@@ -49,9 +64,9 @@ Die Aufnahmen zeigen die Windows-App mit Beispieldaten.
 
 ## Lokale Modelle und Freigaben
 
-**Whisper Small** erkennt Sprache. **Qwen2.5-1.5B-Instruct** wird bei gewählter Übersetzung geladen. Nach jedem Diktat gibt Monoloque die geladenen Modelle frei. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Die Einrichtung hält für jede verfügbare Geräteklasse eine Variante als lokale Reserve bereit. Das benötigt zusätzlichen Speicherplatz. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
+**Whisper Small** erkennt Sprache. Auf dem nativen Ryzen-Pfad bestimmt Whisper die Eingabesprache direkt. Für den Foundry-Pfad enthält der Installer eine 32 MB große, lokale Spracherkennung mit Whisper Tiny. Sie analysiert bei automatischer Sprachwahl bis zu 30 Sekunden Audio vor der Transkription. Auf x64 versucht sie Vulkan, auf ARM64 läuft diese kurze Vorstufe auf der CPU. Eine fest gewählte Eingabesprache überspringt die Vorstufe. Vor Mikrofonstart und Dateiimport prüft Monoloque die lokal vorhandenen Modelle für den gewählten Modus. **Qwen2.5-1.5B-Instruct** formuliert Schreibaktionen und übersetzt zwischen unterschiedlichen Sprachen. Zur Ersteinrichtung einer Schreibaktion wählst du diese im Panel und öffnest anschließend die Modellvorbereitung. Nach jedem Diktat gibt Monoloque die geladenen Modelle frei. Das Panel zeigt das jeweils verwendete Gerät an. Monoloque bevorzugt kompatible **NPU-Varianten**, verwendet danach **GPU-Varianten** und nutzt die CPU als letzte Rückfallstufe. Die Einrichtung hält für jede verfügbare Geräteklasse eine Variante als lokale Reserve bereit. Das benötigt zusätzlichen Speicherplatz. Welche Varianten verfügbar sind, hängt vom Modell, der Windows-Version und dem installierten Treiber ab. [Whisper](https://github.com/openai/whisper) · [Qwen](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) · [Windows ML und Treiber](https://learn.microsoft.com/windows/ai/new-windows-ml/supported-execution-providers)
 
-**AMD Ryzen AI unter Windows x64.** Führe nach einem Update von 0.2.0 einmal **Lokale Modelle vorbereiten** aus. Die Einrichtung lädt für Ryzen AI zusätzlich rund 313 MB für Whisper Small in 5-Bit-Quantisierung und den AMD-Encoder. Zum Abschluss prüft die App auf deinem Ryzen-PC eine mitgelieferte deutsche Sprachprobe offline und zeigt den verwendeten Chip und die Dauer an. Bei einem Diktat versucht Monoloque zuerst den NPU-Encoder. Der Decoder läuft dabei auf der CPU. Falls der NPU-Lauf scheitert, versucht Monoloque Vulkan auf der GPU und anschließend die lokal eingerichteten Foundry-Modelle. Das Gerät steht im fertigen Diktat unter dem Status. Den vollständigen Eintrag siehst du, wenn du den Mauszeiger darüber hältst. Für die NPU und Radeon-Grafik werden funktionierende Windows-Treiber benötigt. [AMD-Sprachmodell](https://huggingface.co/amd/whisper-small-onnx-npu) · [Windows-Laufzeit](https://github.com/lemonade-sdk/whisper.cpp-rocm/releases/tag/v1.8.4)
+**AMD Ryzen AI unter Windows x64.** Führe nach einem Update von 0.2.0 einmal **Lokale Modelle vorbereiten** aus. Die Einrichtung lädt für Ryzen AI zusätzlich rund 313 MB für Whisper Small in 5-Bit-Quantisierung und den AMD-Encoder. Zum Abschluss prüft die App auf deinem Ryzen-PC eine mitgelieferte deutsche Sprachprobe offline und zeigt den verwendeten Chip und die Dauer an. Bei einem Diktat versucht Monoloque zuerst den NPU-Encoder. Der Decoder läuft dabei auf der CPU. Falls der NPU-Lauf scheitert, versucht Monoloque Vulkan auf der GPU und anschließend die lokal eingerichteten Foundry-Modelle. Das Gerät steht im fertigen Diktat unter dem Status. Den vollständigen Eintrag siehst du, wenn du den Mauszeiger darüber hältst. Für höhere Erkennungsqualität kannst du in den Einstellungen Whisper Medium wählen und zusätzlich rund 898 MB laden. Für Schreibaktionen und Übersetzungen versucht Monoloque kompatible Foundry-NPU- und GPU-Modelle, danach Qwen auf Vulkan (rund 1,12 GB zusätzlich). Auf erkannten Ryzen-AI-Geräten braucht der CPU-Ausweichweg für diese Textaufgaben eine ausdrückliche Freigabe in den Einstellungen. Für die NPU und Radeon-Grafik werden funktionierende Windows-Treiber benötigt. [AMD-Sprachmodell](https://huggingface.co/amd/whisper-small-onnx-npu) · [Windows-Laufzeit](https://github.com/lemonade-sdk/whisper.cpp-rocm/releases/tag/v1.8.4)
 
 - Monoloque fragt vor der Nutzung des Mikrofons, der Bildschirmaufnahme und dem automatischen Kopieren nach. Das Lesen kopierter Inhalte ist getrennt und optional. In den Einstellungen kannst du die Freigaben ändern. Die Windows-Einstellung **Desktop-Apps den Zugriff auf das Mikrofon erlauben** muss aktiv sein. [Windows-Mikrofonberechtigungen](https://support.microsoft.com/en-us/windows/privacy/turn-on-app-permissions-for-your-microphone-in-windows)
 - **Netzwerk.** Die Windows-Firewall sperrt ausgehende Verbindungen für den Diktierprozess. Monoloque prüft die Sperre vor der Inferenz. Für die Ersteinrichtung hat das Hilfsprogramm `Monoloque.ModelSetup.exe` Netzwerkzugriff. Es erhält ausschließlich den Auftrag zur Modellvorbereitung. Mikrofonaufnahmen, Transkripte, Notizen und Bilder werden in der App verarbeitet. Auf verwalteten PCs müssen die Firewallprofile aktiv sein und die Geräterichtlinie die anwendungsspezifische Sperre zulassen.
@@ -76,7 +91,7 @@ Start-Process $app -ArgumentList "--action send --output `"$ziel`"" -Wait
 
 ## Builds und Versionen
 
-Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Er installiert und prüft die App jeweils auf einem Windows-Runner der passenden Architektur. Ein Tag wie `v0.3.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
+Der [Windows-Workflow](.github/workflows/windows.yml) baut bei Pushes auf `main` und für Pull Requests separate Installer für x64 und ARM64. Er installiert und prüft die App jeweils auf einem Windows-Runner der passenden Architektur. Ein Tag wie `v0.4.0`, der zur Version in [Directory.Build.props](Directory.Build.props) passt, veröffentlicht beide geprüften Installer mit SHA-256-Prüfsummen als Release. Zwischenstände erscheinen mit `-ci.<Lauf>.<Versuch>` als Workflow-Artefakte.
 
 ```powershell
 dotnet restore Monoloque.sln --locked-mode

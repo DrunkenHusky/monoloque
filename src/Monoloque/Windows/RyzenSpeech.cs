@@ -7,10 +7,17 @@ using Monoloque.Core;
 namespace Monoloque.Windows;
 
 // Each dictation retries the NPU first. A failed device is skipped for the remaining chunks.
-internal sealed class RyzenSpeech(string root)
+internal sealed class RyzenSpeech(string root, bool medium = false)
 {
     internal const string Model = "ggml-small-q5_1.bin";
     internal const string Encoder = "ggml-small-q5_1-encoder-vitisai.rai";
+    internal const long ModelBytes = 190085487;
+    internal const long EncoderBytes = 123362428;
+    internal const string MediumModel = "ggml-medium-q5_0.bin";
+    internal const string MediumEncoder = "ggml-medium-q5_0-encoder-vitisai.rai";
+    internal const long MediumModelBytes = 539212467;
+    internal const long MediumEncoderBytes = 358710712;
+    private string ModelFile => Path.Combine(Cache(root), medium ? MediumModel : Model);
     internal static string Cache(string root) => Path.Combine(root, "amd-whisper");
 
     internal static bool IsRyzenAi => RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
@@ -20,17 +27,35 @@ internal sealed class RyzenSpeech(string root)
     private readonly Queue<string> backends = new(["npu", "vulkan"]);
     internal string? FallbackReason { get; private set; }
 
-    public async Task<(string Text, string Engine)?> TryAsync(string wave, string language, int index,
+    internal string? InstalledWorker(string backend)
+    {
+        var folder = Path.Combine(AppContext.BaseDirectory, "engines", backend);
+        var exe = Path.Combine(folder, "whisper-cli.exe");
+        if (!HasFile(ModelFile, medium ? MediumModelBytes : ModelBytes) ||
+            (backend == "npu" && !HasFile(Path.Combine(Cache(root), medium ? MediumEncoder : Encoder), medium ? MediumEncoderBytes : EncoderBytes)))
+            return null;
+        foreach (var name in new[] { "whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-cpu.dll", "ggml-base.dll",
+            backend == "npu" ? "flexmlrt.dll" : "ggml-vulkan.dll" })
+            if (!HasFile(Path.Combine(folder, name))) return null;
+        return exe;
+    }
+
+    private static bool HasFile(string path, long? expectedSize = null)
+    {
+        if (!LocalPath.IsLocal(path)) return false;
+        var file = new FileInfo(path);
+        return file.Exists && (expectedSize is long size ? file.Length == size : file.Length > 0);
+    }
+
+    public async Task<SpeechPart?> TryAsync(string wave, string language, int index,
         Action<string> progress, CancellationToken token)
     {
         while (backends.TryPeek(out var backend))
         {
-            var exe = Path.Combine(AppContext.BaseDirectory, "engines", backend, "whisper-cli.exe");
-            var model = Path.Combine(Cache(root), Model);
-            var encoder = Path.Combine(Cache(root), Encoder);
-            var label = backend == "npu" ? "Whisper / AMD NPU (Encoder) + CPU" : "Whisper / Vulkan GPU";
-            if (!LocalPath.IsLocal(model) || !File.Exists(model) || !LocalPath.IsLocal(exe) || !File.Exists(exe) ||
-                (backend == "npu" && (!LocalPath.IsLocal(encoder) || !File.Exists(encoder))))
+            var exe = InstalledWorker(backend);
+            var model = ModelFile;
+            var label = (medium ? "Whisper Medium" : "Whisper Small") + (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
+            if (exe is null)
                 FallbackReason ??= T.Get("RyzenSetup");
             else
             {
@@ -40,10 +65,10 @@ internal sealed class RyzenSpeech(string root)
                 {
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                     timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                    var text = await RunAsync(exe, model, wave, language, backend, () =>
+                    var part = await RunAsync(exe, model, wave, language, backend, () =>
                         progress(T.Format("ProgressSpeech", label, index)), timeout.Token);
-                    if (text is not null)
-                        return (text, label);
+                    if (part is not null)
+                        return new(part.Value.Text, label, part.Value.Language);
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
                 catch (Win32Exception) when (!token.IsCancellationRequested) { }
@@ -60,12 +85,12 @@ internal sealed class RyzenSpeech(string root)
         : message.StartsWith("whisper_backend_init_gpu: using Vulkan", StringComparison.Ordinal) &&
           message.EndsWith(" backend", StringComparison.Ordinal);
 
-    private static async Task<string?> RunAsync(string exe, string model, string wave, string language,
+    private static async Task<(string Text, string Language)?> RunAsync(string exe, string model, string wave, string language,
         string backend, Action active, CancellationToken token)
     {
         var folder = Path.GetDirectoryName(wave)!;
         var prefix = $"asr-{Guid.NewGuid():N}";
-        var transcript = Path.Combine(folder, prefix + ".txt");
+        var transcript = Path.Combine(folder, prefix + ".json");
         var info = new ProcessStartInfo(exe)
         {
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
@@ -73,7 +98,7 @@ internal sealed class RyzenSpeech(string root)
         };
         foreach (var arg in new[] { "-m", Path.GetRelativePath(folder, model), "-f", Path.GetFileName(wave),
             "-l", language.Length == 0 ? "auto" : Language.SpeechCode(language),
-            "-bs", "1", "-bo", "1", "-nt", "-otxt", "-of", prefix })
+            "-bs", "1", "-bo", "1", "-nt", "-oj", "-of", prefix })
             info.ArgumentList.Add(arg);
         // AMD's Windows NPU driver installs its XRT userspace runtime here on Ryzen AI PCs.
         var driver = Path.Combine(Environment.SystemDirectory, "AMD");
@@ -94,7 +119,9 @@ internal sealed class RyzenSpeech(string root)
                     confirmed = true;
                     active();
                 }
-                if (backend == "vulkan" && (line.Contains(": no GPU found", StringComparison.Ordinal) ||
+                if (backend == "npu" && (line.Contains(": failed to load Vitis AI model", StringComparison.Ordinal) ||
+                    line.Contains(": failed to acquire Vitis AI I/O tensors", StringComparison.Ordinal)) ||
+                    backend == "vulkan" && (line.Contains(": no GPU found", StringComparison.Ordinal) ||
                     line.Contains(": failed to initialize Vulkan", StringComparison.Ordinal)))
                 {
                     confirmed = false;
@@ -105,7 +132,12 @@ internal sealed class RyzenSpeech(string root)
             await process.WaitForExitAsync(token);
             await drain;
             if (process.ExitCode != 0 || !File.Exists(transcript)) return null;
-            return (await File.ReadAllTextAsync(transcript, token)).Trim();
+            using var stream = File.OpenRead(transcript);
+            using var json = await System.Text.Json.JsonDocument.ParseAsync(stream, cancellationToken: token);
+            var result = json.RootElement;
+            var text = string.Concat(result.GetProperty("transcription").EnumerateArray()
+                .Select(segment => segment.GetProperty("text").GetString()));
+            return (text.Trim(), result.GetProperty("result").GetProperty("language").GetString() ?? "");
         }
         finally
         {

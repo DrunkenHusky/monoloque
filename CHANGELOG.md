@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.4.0
+
+- Das 252 Anzeigeeinheiten breite Panel nutzt Windows-11-Steuerelemente, ein Mikrofonsymbol mit Tastaturhinweis und ein Stoppsymbol während der Aufnahme.
+- Sofort-Diktat schreibt abschnittsweise in unterstützte Textfelder und Excel-Zellen. Der Verlauf enthält das gesamte Diktat.
+- Neue Zeilen und Absätze lassen sich sprechen. Eigene Schreibaktionen, ein E-Mail-Modus und persönliche Stilvorgaben sind lokal konfigurierbar.
+- Die App prüft die benötigten Modelle vor Aufnahme und Import. Deutsch nach Deutsch überspringt die Übersetzung auch bei automatisch erkanntem Deutsch.
+- Auf Ryzen AI ist Whisper Medium optional. Für Schreibaktionen und Übersetzungen stehen kompatible Foundry-Beschleuniger und ein lokaler Vulkan-Ausweichweg zur Verfügung. CPU-Nutzung für diese Textaufgaben ist dort standardmäßig deaktiviert.
+
 ## 0.3.0
 
 - AMD Ryzen AI auf x64 erhält einen lokalen Whisper-NPU-Encoder und Vulkan als GPU-Ausweichweg. Das x64-Setup richtet für beide Prozesse ausgehende Firewallsperren ein.

@@ -33,6 +33,8 @@ public partial class Panel : Window
     private Phase phase;
     private Draft? draft;
     private MicrophoneCapture? microphone;
+    private InstantDictation? instant;
+    private Task? stopping;
     private FileSystemWatcher? screenshotsWatcher;
     private CancellationTokenSource? workCancellation;
     private Task? work;
@@ -49,6 +51,9 @@ public partial class Panel : Window
     private Task screenshotCleanup = Task.CompletedTask;
     private int historyIndex;
     private bool skipTranslation;
+    private bool translationInstalled;
+    private WritingAction? writingAction;
+    private bool instantMode;
     private bool skipContext;
     private bool draggingFile;
     private bool settingsOpen;
@@ -224,36 +229,77 @@ public partial class Panel : Window
     {
         if (settingsOpen)
             return;
-        if (phase == Phase.Failed && draft is not null)
-            await ProcessDraftAsync();
+        if (phase == Phase.Failed && draft is { } pending)
+        {
+            if (await CheckModelsAsync(pending, interactive: true) && !closing)
+                await ProcessDraftAsync();
+        }
         else if (phase == Phase.Recording)
             await StopAsync();
         else if (CanStart)
-            StartRecording();
+            await StartRecordingAsync();
     }
 
-    private bool StartRecording(bool interactive = true)
+    private async Task<bool> CheckModelsAsync(Draft next, bool interactive)
     {
-        if (!CanStart || !AllowMicrophone(interactive))
+        var previous = phase;
+        string? missing = null;
+        try
+        {
+            await RunWorkAsync(async (progress, token) =>
+            {
+                progress(T.Get("CheckingModels"));
+                var canToggle = !instantMode && !string.IsNullOrEmpty(preferences.TargetLanguage) &&
+                    !Core.Language.Matches(next.Language, preferences.TargetLanguage);
+                var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.Action is not null || next.NeedsTranslation || canToggle,
+                    preferences.AllowCpuTranslation, token, next.Language.Length == 0), token);
+                token.ThrowIfCancellationRequested();
+                translationInstalled = installed.Translation;
+                missing = !installed.Speech ? (next.MediumSpeech ? "Whisper Medium" : LocalAi.SpeechModel) :
+                    (next.Action is not null || next.NeedsTranslation && next.Language.Length > 0) && !installed.Translation ? LocalAi.TextModel : null;
+            });
+        }
+        catch (Exception error)
+        {
+            detail = error is OperationCanceledException ? "" : error.Message;
+            return false;
+        }
+        finally { phase = previous; Render(); }
+
+        if (missing is null) return !closing;
+        detail = T.Format("LocalModelUnavailable", missing);
+        RenderDetails();
+        if (interactive && !closing && Confirm("OpenModelSettings", missing))
+            await SettingsAsync();
+        return false;
+    }
+
+    internal async Task<bool> StartRecordingAsync(bool interactive = true)
+    {
+        if (!CanStart) return false;
+        var next = CreateDraft();
+        if (!await CheckModelsAsync(next, interactive) || !CanStart || !AllowMicrophone(interactive))
             return false;
 
-        if (interactive)
+        if (interactive && !instantMode)
             AskAboutAutoCopy();
         if (!CanStart)
             return false;
         var previousPhase = phase;
-        var next = CreateDraft();
         MicrophoneCapture? input = null;
         try
         {
             CleanScreenshots();
             store.SaveDraft(next);
             input = new MicrophoneCapture(preferences.Microphone, store.AudioPath(next));
+            if (instantMode)
+                instant = new InstantDictation(local, store, next, preferences, input.BytesPerSecond,
+                    message => { detail = message; RenderDetails(); }, lifetime.Token);
             input.Start();
             microphone = input;
             draft = next;
             phase = Phase.Recording;
-            detail = "";
+            detail = instantMode ? T.Get("LiveTarget") : "";
             statusOverride = null;
             elapsed.Restart();
             timer.Start();
@@ -263,6 +309,7 @@ public partial class Panel : Window
                 StartScreenshotWatcher(next);
             Desktop.Sound(preferences.Sounds);
             Render();
+            instant?.Tick(0);
             _ = ObserveMicrophoneAsync(input);
             return true;
         }
@@ -276,6 +323,7 @@ public partial class Panel : Window
                 draft = null;
                 phase = previousPhase;
             }
+            await AbortInstantAsync();
             input?.Dispose();
             SafeDiscard(next);
             detail = T.Get("MicError");
@@ -317,7 +365,7 @@ public partial class Panel : Window
         SavePosition();
     }
 
-    private bool Confirm(string message)
+    private bool Confirm(string message, params object?[] values)
     {
         if (prompting || closing)
             return false;
@@ -325,7 +373,7 @@ public partial class Panel : Window
         try
         {
             ShowPanel(activate: true);
-            return MessageBox.Show(this, T.Get(message), "Monoloque", MessageBoxButton.YesNo,
+            return MessageBox.Show(this, T.Format(message, values), "Monoloque", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
         }
         finally { prompting = false; }
@@ -333,8 +381,11 @@ public partial class Panel : Window
 
     private Draft CreateDraft() => new()
     {
+        Action = writingAction is null ? null : writingAction with { },
+        PersonalStyle = writingAction is null ? "" : preferences.PersonalStyle,
         Language = preferences.Language,
-        TargetLanguage = skipTranslation ? "" : preferences.TargetLanguage,
+        MediumSpeech = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi,
+        TargetLanguage = instantMode || skipTranslation ? "" : preferences.TargetLanguage,
         IncludeContext = !skipContext && preferences.Context.Length > 0,
         IncludeClipboard = preferences.IncludeClipboard
     };
@@ -349,6 +400,7 @@ public partial class Panel : Window
         EndRecordingListeners();
         microphone = null;
         input.Dispose();
+        await AbortInstantAsync();
         detail = T.Get("MicError");
         Render();
     }
@@ -358,6 +410,7 @@ public partial class Panel : Window
         if (phase != Phase.Recording || microphone is null)
             return;
 
+        instant?.Tick(microphone.BytesWritten);
         LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
         if (displayedSecond != (int)elapsed.Elapsed.TotalSeconds)
             UpdateRecordingStatus();
@@ -365,7 +418,9 @@ public partial class Panel : Window
             _ = StopAsync();
     }
 
-    private async Task StopAsync()
+    private Task StopAsync() => stopping is { IsCompleted: false } ? stopping : stopping = FinishRecordingAsync();
+
+    private async Task FinishRecordingAsync()
     {
         if (phase != Phase.Recording || microphone is null)
             return;
@@ -375,15 +430,28 @@ public partial class Panel : Window
         Render();
         try
         {
+            var capture = microphone;
             await EndMicrophoneAsync();
-            await ProcessDraftAsync();
+            await WaitForAttachmentsAsync();
+            var live = instant;
+            instant = null;
+            var result = live is null ? null : await live.FinishAsync(capture.BytesWritten);
+            if (!closing) await ProcessDraftAsync(result);
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            await AbortInstantAsync();
             phase = Phase.Failed;
-            detail = T.Get("MicError");
+            detail = error.Message;
             Render();
         }
+    }
+
+    private async Task AbortInstantAsync()
+    {
+        var live = instant;
+        instant = null;
+        if (live is not null) await live.AbortAsync();
     }
 
     private async Task EndMicrophoneAsync()
@@ -406,7 +474,7 @@ public partial class Panel : Window
         screenshotsWatcher = null;
     }
 
-    private async Task ProcessDraftAsync()
+    private async Task ProcessDraftAsync(Dictation? liveResult = null)
     {
         if (closing || draft is not { } pending)
             return;
@@ -421,7 +489,7 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 Dictation result;
-                try { result = await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
+                try { result = liveResult ?? await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
 
                 store.Complete(pending);
@@ -436,7 +504,7 @@ public partial class Panel : Window
                 phase = Phase.Ready;
                 detail = result.Notice ?? result.Engine;
                 Render();
-                if (preferences.AutoCopy == "allow")
+                if (liveResult is null && preferences.AutoCopy == "allow")
                     await CopyResultAsync(result);
             });
         }
@@ -489,9 +557,11 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
-                var label = await ModelSetup.PrepareAsync(progress, token);
+                var medium = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi;
+                var translation = writingAction is not null || !instantMode && preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
+                var label = await ModelSetup.PrepareAsync(medium, translation, progress, token);
                 detail = RyzenSpeech.IsRyzenAi
-                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token), token)
+                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token, medium), token)
                     : T.Format("Prepared", label);
             });
         }
@@ -516,6 +586,7 @@ public partial class Panel : Window
         phase = Phase.Busy;
         EndRecordingListeners();
         Render();
+        await AbortInstantAsync();
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
         await WaitForAttachmentsAsync();
@@ -881,7 +952,16 @@ public partial class Panel : Window
     private void ToggleTranslation(object sender, RoutedEventArgs e)
     {
         if (phase == Phase.Recording && draft is { } pending)
+        {
+            if (pending.TargetLanguage.Length == 0 && !translationInstalled &&
+                !Core.Language.Matches(pending.Language, preferences.TargetLanguage))
+            {
+                detail = T.Format("LocalModelUnavailable", LocalAi.TextModel);
+                RenderDetails();
+                return;
+            }
             pending.TargetLanguage = pending.TargetLanguage.Length == 0 ? preferences.TargetLanguage : "";
+        }
         else
             skipTranslation = !skipTranslation;
         Render();
@@ -940,13 +1020,16 @@ public partial class Panel : Window
             RenderDetails();
             return;
         }
-        AskAboutAutoCopy();
-        if (!CanStart)
-            return;
         var defaults = CreateDraft();
+        if (!await CheckModelsAsync(defaults, interactive: true) || !CanStart) return;
+        AskAboutAutoCopy();
+        if (!CanStart) return;
         draft = new Draft
         {
+            Action = defaults.Action,
+            PersonalStyle = defaults.PersonalStyle,
             ImportedFile = path,
+            MediumSpeech = defaults.MediumSpeech,
             Language = defaults.Language,
             TargetLanguage = defaults.TargetLanguage,
             IncludeContext = defaults.IncludeContext
@@ -1103,7 +1186,7 @@ public partial class Panel : Window
         if (command == "start" && CanStart)
         {
             ShowPanel();
-            return new(StartRecording(interactive: false), detail);
+            return new(await StartRecordingAsync(interactive: false), detail);
         }
         if (command == "stop" && phase == Phase.Recording)
         {
@@ -1123,6 +1206,23 @@ public partial class Panel : Window
 
         return new(false, T.Get(command == "screenshot" && preferences.ScreenshotFolder.Length == 0
             ? "ShotFolderRequired" : "AutomationBusy"));
+    }
+
+    private void ChooseMode(object sender, RoutedEventArgs e)
+    {
+        if (!CanStart) return;
+        var menu = new ContextMenu { PlacementTarget = ModeButton };
+        void Add(string title, WritingAction? action, bool instant = false)
+        {
+            var item = new MenuItem { Header = title, IsCheckable = true,
+                IsChecked = writingAction == action && instantMode == instant };
+            item.Click += (_, _) => { writingAction = action; instantMode = instant; Render(); };
+            menu.Items.Add(item);
+        }
+        Add(T.Get("PlainMode"), null);
+        Add(T.Get("InstantMode"), null, true);
+        foreach (var action in preferences.WritingActions) Add(action.Name, action);
+        menu.IsOpen = true;
     }
 
     private async void OpenSettings(object sender, RoutedEventArgs e) => await SettingsAsync();
@@ -1164,6 +1264,7 @@ public partial class Panel : Window
         }
 
         preferences = value;
+        writingAction = preferences.WritingActions.FirstOrDefault(a => a.Name == writingAction?.Name);
         if (previous.CleanScreenshots != value.CleanScreenshots || previous.ScreenshotFolder != value.ScreenshotFolder)
             CleanScreenshots();
         Topmost = value.AlwaysOnTop;
@@ -1198,8 +1299,10 @@ public partial class Panel : Window
 
         closing = true;
         await lifetime.CancelAsync();
+        if (stopping is { IsCompleted: false }) await stopping;
         if (phase == Phase.Recording)
             EndRecordingListeners();
+        await AbortInstantAsync();
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
         await WaitForAttachmentsAsync();
@@ -1276,10 +1379,14 @@ public partial class Panel : Window
         var ready = phase == Phase.Ready;
         var pending = draft;
         var result = Selected;
-        MainLabel.Text = T.Get(phase switch
+        ModeLabel.Text = instantMode ? T.Get("InstantMode") : writingAction?.Name ?? T.Get("PlainMode");
+        ModeButton.IsEnabled = CanStart;
+        MainButton.ToolTip = T.Get(phase switch
         {
             Phase.Recording => "Stop", Phase.Busy => "Cancel", Phase.Failed => "Retry", _ => "Start"
         });
+        if ((CanStart || recording) && preferences.RecordShortcut.Length > 0)
+            MainButton.ToolTip += " · " + preferences.RecordShortcut;
         MainGlyph.Text = phase switch
         {
             Phase.Recording => "\uE71A", Phase.Busy => "\uE711", Phase.Failed => "\uE72C", _ => "\uE720"
@@ -1298,7 +1405,7 @@ public partial class Panel : Window
         SetHighlight(ClipboardButton, pending?.IncludeClipboard == true);
         ContextButton.Visibility = Visible((recording || CanStart) && preferences.Context.Length > 0);
         SetHighlight(ContextButton, recording ? pending?.IncludeContext == true : !skipContext);
-        TranslateButton.Visibility = Visible((recording || CanStart) && preferences.TargetLanguage.Length > 0);
+        TranslateButton.Visibility = Visible(!instantMode && (recording || CanStart) && preferences.TargetLanguage.Length > 0);
         var translate = recording ? pending?.TargetLanguage.Length > 0 : !skipTranslation;
         TargetLabel.Text = translate && preferences.TargetLanguage.Length > 0
             ? " " + preferences.TargetLanguage[..Math.Min(2, preferences.TargetLanguage.Length)].ToUpperInvariant() : "";

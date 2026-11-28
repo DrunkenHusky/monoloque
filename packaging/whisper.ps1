@@ -27,3 +27,19 @@ foreach ($backend in $digests.Keys) {
     Copy-Item "$($crt.FullName)/*.dll" $folder
 }
 Copy-Item "$PSScriptRoot/LICENSE-whisper.txt" "$PublishPath/engines/"
+
+# Only ship the offline completion executable and the backends it needs.
+$asset = 'llama-b12823-bin-win-vulkan-x64.zip'
+$zip = Join-Path $env:RUNNER_TEMP $asset
+Invoke-WebRequest "https://github.com/ggml-org/llama.cpp/releases/download/b12823/$asset" -OutFile $zip
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '57f0d96e28222142112cd47e49b6c3519b0df692caa837e2f7239456f1781110') { throw "$asset checksum mismatch" }
+$folder = (New-Item -ItemType Directory -Force "$PublishPath/engines/translation").FullName
+$archive = [IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    foreach ($file in 'llama-completion.exe', 'llama-completion-impl.dll', 'llama-common.dll', 'llama.dll', 'ggml.dll',
+        'ggml-base.dll', 'ggml-cpu-x64.dll', 'ggml-vulkan.dll', 'libomp.dll', 'LICENSE-LLVM-OpenMP') {
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($archive.GetEntry($file), "$folder/$file", $true)
+    }
+} finally { $archive.Dispose() }
+Copy-Item "$($crt.FullName)/*.dll" $folder
+Copy-Item "$PSScriptRoot/LICENSE-llama.txt" $folder

@@ -52,6 +52,7 @@ internal sealed class PrivateRecording : IDisposable
                 using var writer = new BinaryWriter(file, Encoding.UTF8, leaveOpen: true);
                 writer.Write(wrapped.Length);
                 writer.Write(wrapped);
+                writer.Flush();
             }
             catch { file.Dispose(); throw; }
         }
@@ -112,7 +113,7 @@ internal sealed class PrivateRecording : IDisposable
 
     public static WaveStream Open(string path)
     {
-        var file = File.OpenRead(path);
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         try
         {
             using var reader = new BinaryReader(file, Encoding.UTF8, leaveOpen: true);
@@ -154,15 +155,34 @@ internal sealed class PrivateRecording : IDisposable
         private long position;
         private readonly long authenticatedLength;
         public override WaveFormat WaveFormat { get; }
-        public override bool CanSeek => false;
-        public override long Position { get => position; set => throw new NotSupportedException(); }
+        private readonly long framesStart;
+        public override bool CanSeek => true;
+        public override long Position
+        {
+            get => position;
+            set
+            {
+                if (value < 0 || value > Length || value % WaveFormat.BlockAlign != 0)
+                    throw new ArgumentOutOfRangeException(nameof(value));
+                sequence = value / BlockSize;
+                source.Position = framesStart + sequence * FrameSize;
+                position = sequence * BlockSize;
+                used = available = 0;
+                if (value != position)
+                {
+                    ReadFrame();
+                    used = (int)(value - position);
+                    position = value;
+                }
+            }
+        }
         public override long Length { get; }
 
         public RecordingReader(FileStream file, ReadOnlySpan<byte> key, WaveFormat format)
         {
             source = file;
             WaveFormat = format;
-            long start = file.Position;
+            long start = framesStart = file.Position;
             long bytes = file.Length - start;
             long complete = bytes / FrameSize;
             authenticatedLength = complete * BlockSize;

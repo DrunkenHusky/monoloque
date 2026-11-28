@@ -6,10 +6,25 @@ using NAudio.Wave;
 
 namespace Monoloque.Core;
 
+internal sealed record WritingAction
+{
+    public string Name { get; set; } = "";
+    public string Prompt { get; set; } = "";
+}
+
 internal sealed record Preferences
 {
     public string Language { get; set; } = "";
     public string TargetLanguage { get; set; } = "";
+    public bool MediumSpeech { get; set; }
+    public bool AllowCpuTranslation { get; set; } = !RyzenSpeech.IsRyzenAi;
+    public bool SpokenBreaks { get; set; } = true;
+    public string PersonalStyle { get; set; } = "";
+    public List<WritingAction> WritingActions { get; set; } =
+    [
+        new() { Name = "E-Mail", Prompt = "Formuliere eine kurze, versandfertige E-Mail. Falls die Notizen bereits eine Anrede und den Wortlaut enthalten, übernimm diese Nachricht und korrigiere nur Grammatik und erkennbare Versprecher. Vorangehende Anweisungen und Hintergrund gehören nicht in die E-Mail. Behalte Sprecher, Empfänger, Namen, Fristen und Unterschrift bei. Erfinde keine Details." },
+        new() { Name = "Text überarbeiten", Prompt = "Polish the dictated text. Keep its perspective, tone, facts and structure. Correct grammar and punctuation." }
+    ];
     public bool Polish { get; set; }
     public string Microphone { get; set; } = "";
     public int MaxMinutes { get; set; } = 15;
@@ -39,9 +54,14 @@ internal sealed record Preferences
 internal sealed class Draft
 {
     public Guid Id { get; init; } = Guid.NewGuid();
+    public WritingAction? Action { get; init; }
+    public string PersonalStyle { get; init; } = "";
+    public bool MediumSpeech { get; init; }
     public string? ImportedFile { get; init; }
     public string Language { get; init; } = "";
     public string TargetLanguage { get; set; } = "";
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NeedsTranslation => TargetLanguage.Length > 0 && !Core.Language.Matches(Language, TargetLanguage);
     public bool IncludeContext { get; set; }
     public bool IncludeClipboard { get; set; }
     public List<string> Screenshots { get; init; } = [];
@@ -315,6 +335,21 @@ internal sealed record Language(string Id, string Name, string Label)
             CultureInfo.GetCultureInfo(x.Code == "no" ? "nb" : x.Code).NativeName))
             .OrderBy(x => x.Label, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
+
+    internal static string Normalize(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var id = Entries.FirstOrDefault(entry => entry.Name.Equals(value, StringComparison.OrdinalIgnoreCase))?.Id ?? value.Trim();
+        if (id.StartsWith("zh", StringComparison.OrdinalIgnoreCase))
+        {
+            if (id.Equals("zh-Hant", StringComparison.OrdinalIgnoreCase) || id is "zh-TW" or "zh-HK") return "zh-Hant";
+            if (id.Equals("zh-Hans", StringComparison.OrdinalIgnoreCase) || id is "zh-CN" or "zh-SG") return "zh-Hans";
+        }
+        return id.Split('-', '_')[0].ToLowerInvariant();
+    }
+
+    internal static bool Matches(string source, string target) =>
+        target.Length > 0 && Normalize(source) == Normalize(target);
 
     public static string NameOf(string id) => Entries.FirstOrDefault(l => l.Id == id)?.Name ?? id;
     public static string SpeechCode(string id) => id.StartsWith("zh-", StringComparison.Ordinal) ? "zh" : id;
