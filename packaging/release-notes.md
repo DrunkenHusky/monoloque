@@ -1,6 +1,7 @@
-Monoloque 0.2.0 für Windows 11 ab 24H2
+Monoloque 0.3.0 für Windows 11 ab 24H2
 
-- Lade den x64-Installer für Intel- und AMD-PCs oder den ARM64-Installer für Windows auf ARM herunter. Beide Installer sind unsigniert und haben eine eigene SHA-256-Prüfsumme.
-- Der Installer benötigt eine Windows-Administratorfreigabe für die Firewallregel des Diktierprozesses. Den Modelldownload startest du in **Einstellungen → Aufnahme → Lokale Modelle vorbereiten**.
-- Diese Version entfernt die optionale Online-Transkription und schützt gespeicherte Mikrofonaufnahmen und Einstellungen mit benutzergebundener Verschlüsselung. Beim Upgrade werden bisher gespeicherte Zugangsdaten des Onlinediensts entfernt.
-- Frühere automatische Programmaufrufe entfallen. Lokale Desktop-Flows können weiterhin nach Freigabe über `--action send` auf das Diktat zugreifen.
+- Auf AMD Ryzen AI bitte nach dem Upgrade unter **Einstellungen → Aufnahme → Lokale Modelle vorbereiten** die zusätzlichen Whisper-Dateien laden. Anschließend prüft ein kurzes Offline-Testdiktat den auf diesem PC tatsächlich verwendeten Beschleuniger.
+- Der AMD-Pfad bevorzugt den NPU-Encoder mit CPU-Decoder. Als Ausweichweg steht Vulkan für die GPU bereit. Nach der Erkennung zeigt das Panel den verwendeten Pfad.
+- Fragen bleiben beim Glätten Diktat. Monoloque entfernt Fülllaute direkt im Text und lädt das Textmodell nur für eine gewählte Übersetzung. Nach dem Diktat werden die Modelle freigegeben.
+- Das schwebende Panel ist jetzt 288 statt 432 Anzeigeeinheiten breit. Aufnahmepegel, Verarbeitung, Verlauf und Tastenkürzel bleiben zugänglich.
+- Die unsignierten x64- und ARM64-Installer haben jeweils eine SHA-256-Prüfsumme. Für einen Ryzen-PC ist x64 die passende Datei.

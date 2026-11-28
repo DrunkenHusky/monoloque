@@ -17,6 +17,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AI.Foundry.Local.WinML" Version="1.2.4" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.AI.Foundry.Local.Core.WinML" Version="1.2.4" GeneratePathProperty="true" />
+    <EmbeddedResource Include="../../.github/fixtures/diktatfrage.wav" LogicalName="Monoloque.SpeechCheck.wav" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
   </ItemGroup>
   <ItemGroup>

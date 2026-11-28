@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.3.0
+
+- AMD Ryzen AI auf x64 erhält einen lokalen Whisper-NPU-Encoder und Vulkan als GPU-Ausweichweg. Das x64-Setup richtet für beide Prozesse ausgehende Firewallsperren ein.
+- Fülllaute werden regelbasiert entfernt. Die Aufnahme lädt kein Modell im Hintergrund. Nach der Verarbeitung gibt die App die Modelle frei.
+- Das verschiebbare Panel ist 288 Anzeigeeinheiten breit, mit einer kompakten, scrollbar lesbaren Vorschau.
+
 ## 0.2.0
 
 - Diktieren, Glätten und Übersetzen laufen ausschließlich lokal. Modellinstallationen erfolgen über ein separates Hilfsprogramm. Der Installer richtet die Netzwerksperre für den Diktierprozess ein.

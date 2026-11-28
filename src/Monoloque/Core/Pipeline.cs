@@ -21,18 +21,15 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             var result = spoken.Text;
             string? textEngine = null;
             if (prefs.Polish)
-            {
                 result = TextProcessing.RemoveHesitations(result, draft.Language);
-                try { (result, textEngine) = await local.TransformAsync(result, null, progress, token); }
-                catch (Exception) when (!token.IsCancellationRequested) { notice = T.Get("PolishFailed"); }
-            }
 
-            if (draft.TargetLanguage.Length > 0)
+            if (draft.TargetLanguage.Length > 0 && draft.TargetLanguage != draft.Language)
             {
+                await local.ReleaseModelsAsync(token);
                 try { (result, textEngine) = await local.TransformAsync(result, Language.NameOf(draft.TargetLanguage), progress, token); }
                 catch (Exception) when (!token.IsCancellationRequested)
                 {
-                    notice = string.Join(" ", new[] { notice, T.Get("TranslationFailed") }.OfType<string>());
+                    notice = T.Get("TranslationFailed");
                 }
             }
 
@@ -40,8 +37,13 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             return new(result, draft.IncludeContext ? prefs.Context : "",
                 draft.IncludeClipboard ? draft.CopiedItems.ToArray() : [],
                 draft.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray(), prefs.ScreenshotNote,
-                textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice);
+                textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice)
+            { Original = textEngine is null ? null : spoken.Text };
         }
-        finally { DraftStore.TryDeleteWork(work); }
+        finally
+        {
+            DraftStore.TryDeleteWork(work);
+            await local.ReleaseModelsAsync(CancellationToken.None);
+        }
     }
 }

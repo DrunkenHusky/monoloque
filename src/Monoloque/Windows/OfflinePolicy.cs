@@ -10,11 +10,11 @@ internal static class OfflinePolicy
     // networks does not silently switch the application onto an unprotected profile.
     private static readonly int[] Profiles = [1, 2, 4];
 
-    public static void RequireProtection()
+    public static void RequireProtection(string? program = null)
     {
         try
         {
-            if (Environment.ProcessPath is { } executable && HasOutboundBlock(executable))
+            if ((program ?? Environment.ProcessPath) is { } executable && HasOutboundBlock(executable))
                 return;
         }
         catch (Exception error) when (error is COMException or TargetInvocationException or

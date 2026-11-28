@@ -25,7 +25,8 @@ internal static class SmokeTest
             settings.Show();
             panel.UpdateLayout();
             settings.UpdateLayout();
-            Check(((FrameworkElement)panel.Content).ActualWidth >= 400 &&
+            Check(((FrameworkElement)panel.Content).ActualWidth is >= 280 and <= 288 &&
+                ((FrameworkElement)panel.Content).ActualHeight <= 100 &&
                 ((FrameworkElement)settings.Content).ActualHeight >= 400, "WPF layout on an initialized desktop window");
             VerifyClipboardPrivacy(panel, root);
             settings.Close();
@@ -113,13 +114,22 @@ internal static class SmokeTest
             var fluent = TextProcessing.RemoveHesitations("Ähh, wir sehen uns äh morgen, ähm ohne Eile.", "de");
             Check(fluent == "wir sehen uns morgen, ohne Eile.", "German hesitation removal");
             Check(TextProcessing.RemoveHesitations("Schreib „ähh“ um zehn.", "de") == "Schreib „ähh“ um zehn.", "Quoted terms and German prepositions");
+            Check(TextProcessing.RemoveHesitations("Hey, ähh kannst du mir etwas erzählen über dich?", "de")
+                == "Hey, kannst du mir etwas erzählen über dich?", "Dictated questions remain questions");
+            Check(TextProcessing.RemoveHesitations("Ich, ich finde das sehr, sehr gut.", "de") ==
+                "Ich finde das sehr, sehr gut.", "Remove a repeated pronoun and retain intentional emphasis");
             Check(Language.SpeechCode("zh-Hant") == "zh" && Language.IsRightToLeft("هذه جملة"), "Language normalization and RTL");
 
             var longText = string.Join(" ", Enumerable.Repeat("Das bleibt in einem Absatz.", 35)) +
                 "\r\n\r\n" + string.Concat(Enumerable.Repeat("這是一句話。", 120));
-            var joined = TextProcessing.TransformAsync(longText, null, (_, part) => Task.FromResult(part))
+            var joined = TextProcessing.TransformAsync(longText, "German", (_, part) => Task.FromResult(part))
                 .GetAwaiter().GetResult();
             Check(joined == longText, "Chunk boundaries preserve paragraphs and unspaced writing systems");
+            Check(RyzenSpeech.IsActive("npu", "whisper_init_state: Vitis AI encoder model loaded") &&
+                !RyzenSpeech.IsActive("npu", "whisper_init_state: failed to load Vitis AI model") &&
+                RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: using Vulkan0 backend") &&
+                !RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: failed to initialize Vulkan0 backend"),
+                "Hardware labels require a runtime confirmation");
             VerifyAcceleratorFallback().GetAwaiter().GetResult();
             VerifySetupHost(root);
             VerifyHotkeys();
@@ -138,7 +148,7 @@ internal static class SmokeTest
         finally { DraftStore.TryDeleteWork(root); }
     }
 
-    internal static int RunModels(string report, string root, string sample)
+    internal static int RunModels(string report, string root, string sample, string? question = null)
     {
         try
         {
@@ -168,6 +178,7 @@ internal static class SmokeTest
                 File.AppendAllLines(report, [FormattableString.Invariant(
                     $"PASS speech {phase} | {result.Engine} | audio={duration:F2}s elapsed={elapsed:F2}s RTF={elapsed / duration:F3}")]);
             }
+            local.ReleaseModelsAsync(timeout.Token).GetAwaiter().GetResult();
             var translateStarted = Stopwatch.GetTimestamp();
             var translation = local.TransformAsync("Good morning. The meeting starts soon.", "German", Progress, timeout.Token)
                 .GetAwaiter().GetResult();
@@ -175,7 +186,18 @@ internal static class SmokeTest
             Check(translation.Text.Contains("Morgen", StringComparison.OrdinalIgnoreCase), "Real translation");
             File.AppendAllLines(report, [FormattableString.Invariant(
                 $"PASS translation cold | {translation.Engine} | elapsed={translationTime:F2}s")]);
-            VerifyInstalledImport(local, sample);
+            local.ReleaseModelsAsync(timeout.Token).GetAwaiter().GetResult();
+            VerifyInstalledImport(local, sample, "en", "country");
+            if (question is not null)
+            {
+                VerifyInstalledImport(local, question, "de", "über dich");
+                File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
+            }
+            var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
+            File.AppendAllLines(report, ["PASS offline setup probe | " + probe]);
+            Check(local.LoadedModels == 0, "Completed dictation releases its model handles");
+            using var process = Process.GetCurrentProcess();
+            File.AppendAllLines(report, [$"PASS released models | process working set {process.WorkingSet64 / 1048576} MiB | peak {process.PeakWorkingSet64 / 1048576} MiB"]);
             File.AppendAllLines(report, ["PASS installed panel imported real media, displayed the transcript and cleared its temporary files"]);
             return 0;
         }
@@ -186,12 +208,12 @@ internal static class SmokeTest
         }
     }
 
-    private static void VerifyInstalledImport(LocalAi local, string sample)
+    private static void VerifyInstalledImport(LocalAi local, string sample, string language, string expected)
     {
         var folder = Directory.CreateTempSubdirectory("Monoloque-import-");
         try
         {
-            new DraftStore(folder.FullName).SavePreferences(new Preferences { Language = "en", AutoCopy = "deny" });
+            new DraftStore(folder.FullName).SavePreferences(new Preferences { Polish = true, Language = language, AutoCopy = "deny" });
             var panel = new Panel(folder.FullName, forTests: true, inference: local);
             var frame = new DispatcherFrame();
             var operation = panel.Dispatcher.InvokeAsync(async () =>
@@ -201,7 +223,7 @@ internal static class SmokeTest
                     panel.Show();
                     await panel.ProcessFileAsync(sample);
                     var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
-                    Check(preview.IsVisible && preview.Text.Contains("country", StringComparison.OrdinalIgnoreCase),
+                    Check(preview.IsVisible && preview.Text.Contains(expected, StringComparison.OrdinalIgnoreCase),
                         "Installed import displays the real transcript");
                     Check(!File.Exists(Path.Combine(folder.FullName, "pending.json")) &&
                           !Directory.EnumerateDirectories(folder.FullName, "processing-*").Any(), "Completed import cleanup");
