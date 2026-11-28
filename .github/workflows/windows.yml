@@ -185,6 +185,13 @@ jobs:
             $text = Get-Content question.txt -Raw
             if ($text -notmatch 'kannst du mir etwas erzählen über dich') { throw "Question transcription failed ($text)" }
             Write-Host "PASS packaged Whisper, spoken question preserved ($text)"
+            $prompt = "<|im_start|>system`nTranslate to German. Preserve questions and point of view. Output only the translation.<|im_end|>`n<|im_start|>user`nWhat would you like to see on my YouTube channel?<|im_end|>`n<|im_start|>assistant`n"
+            [IO.File]::WriteAllText("$work/prompt.txt", $prompt)
+            $translated = & "$dir/engines/translation/llama-completion.exe" --offline -m "$cache/qwen2.5-1.5b-instruct-q4_k_m.gguf" -ngl 0 --no-warmup -c 2048 -n 128 --temp 0 --no-conversation --no-display-prompt --color off -f prompt.txt
+            if ($LASTEXITCODE -or ($translated -join ' ') -notmatch 'YouTube' -or ($translated -join ' ') -notmatch '\?') {
+              throw 'Packaged text runtime failed to translate a question'
+            }
+            Write-Host "PASS packaged Qwen, translated question preserved"
           } finally { Pop-Location }
 
       - name: Render UI previews from the installed application

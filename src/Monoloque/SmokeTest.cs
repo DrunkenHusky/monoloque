@@ -116,6 +116,7 @@ internal static class SmokeTest
                 Check(!File.Exists(scratch), "Temporary audio erased on cancellation");
             }
             VerifyPrivateRecording(root, audio, format);
+            VerifyCellSwitchAndCorrection();
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
 
@@ -257,6 +258,47 @@ internal static class SmokeTest
             operation.GetAwaiter().GetResult();
         }
         finally { DraftStore.TryDeleteWork(folder.FullName); }
+    }
+
+    // Match the Excel automation surface so target switching is tested on runners without Office.
+    internal sealed class TestCell(string address)
+    {
+        public string Address { get; } = address;
+        public bool HasFormula { get; set; }
+        public bool MergeCells { get; set; }
+        public TestSheet Worksheet { get; } = new();
+        private object? content;
+        public object? Value2
+        {
+            get => content;
+            set => content = value is string s && s.StartsWith((char)39) ? s[1..] : value;
+        }
+    }
+
+    internal sealed class TestSheet
+    {
+        public TestBook Parent { get; } = new();
+        public string CodeName => "Sheet1";
+    }
+
+    internal sealed class TestBook { public string FullName => "Book1"; }
+
+    private static void VerifyCellSwitchAndCorrection()
+    {
+        var a = new TestCell("A1");
+        var b = new TestCell("B1");
+        DictationDestination Bind(TestCell cell) => DictationDestination.BindExcelCell((IntPtr)42, cell)!;
+        var first = Bind(a);
+        var second = Bind(b);
+        Check(first.Replace("", "Guten") && second.Replace("", "Freitag"), "First live output in separate cells");
+        Check(first.Matches(Bind(a), "Guten") && !first.Matches(Bind(b), "Guten"), "Keep the original cell identity");
+        Check(first.Replace("Guten", "Guten\r\nTag") && first.Replace("Guten\r\nTag", "Guten\r\nAbend") &&
+            Equals(a.Value2, "Guten\nAbend") && Equals(b.Value2, "Freitag"), "Late multiline correction updates only A1");
+        a.Value2 = "Von Hand";
+        Check(!first.Replace("Guten\r\nAbend", "Guten Tag") && Equals(a.Value2, "Von Hand"), "Retain manual cell changes");
+        b.HasFormula = true;
+        Check(!second.Replace("Freitag", "Samstag") && DictationDestination.BindExcelCell((IntPtr)42, b) is null,
+            "Preserve formulas created during dictation");
     }
 
     private static void VerifyPrivateRecording(string root, byte[] audio, WaveFormat format)

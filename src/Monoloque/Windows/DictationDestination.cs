@@ -30,6 +30,9 @@ internal abstract class DictationDestination(string key)
         catch (Exception e) when (Unavailable(e)) { return null; }
     }
 
+    internal static DictationDestination? BindExcelCell(IntPtr window, object? candidate) =>
+        candidate is null ? null : ExcelCell.Bind(window, candidate);
+
     internal static bool Unavailable(Exception e) => e is COMException or InvalidOperationException or
         ElementNotAvailableException or UnauthorizedAccessException or NotSupportedException or RuntimeBinderException or ArgumentException;
 
@@ -92,8 +95,11 @@ internal abstract class DictationDestination(string key)
             if (sheetWindow == IntPtr.Zero ||
                 AccessibleObjectFromWindow(sheetWindow, 0xfffffff0, ref dispatch, out var native) != 0) return null;
             dynamic view = native;
-            object? candidate = view.ActiveCell;
-            if (candidate is null) return null;
+            return BindExcelCell(window, (object?)view.ActiveCell) as ExcelCell;
+        }
+
+        public static ExcelCell? Bind(IntPtr window, object candidate)
+        {
             dynamic range = candidate;
             if ((bool)range.HasFormula || (bool)range.MergeCells) return null;
             object? content = range.Value2;
