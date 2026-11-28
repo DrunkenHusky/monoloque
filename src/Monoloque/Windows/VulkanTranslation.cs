@@ -13,13 +13,16 @@ internal sealed partial class VulkanTranslation
 {
     internal const string Model = "qwen2.5-1.5b-instruct-q4_k_m.gguf";
     internal const long ModelBytes = 1117320736;
-    private static string Worker => Path.Combine(AppContext.BaseDirectory, "engines", "translation", "llama-completion.exe");
+    internal static string Worker => Path.Combine(AppContext.BaseDirectory, "engines", "translation", "llama-completion.exe");
 
     internal static bool Installed(string root)
     {
         var path = Path.Combine(RyzenSpeech.Cache(root), Model);
         return LocalPath.IsLocal(path) && new FileInfo(path) is { Exists: true, Length: ModelBytes } &&
-            LocalPath.IsLocal(Worker) && File.Exists(Worker);
+            LocalPath.IsLocal(Worker) && File.Exists(Worker) &&
+            new[] { "llama-completion-impl.dll", "llama-common.dll", "llama.dll", "ggml.dll", "ggml-base.dll",
+                "ggml-cpu-x64.dll", "ggml-vulkan.dll", "libomp.dll" }
+                .All(name => File.Exists(Path.Combine(Path.GetDirectoryName(Worker)!, name)));
     }
 
     // Send the prompt through a per-user pipe. Only the launched process receives the transcript.

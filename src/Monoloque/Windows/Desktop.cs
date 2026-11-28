@@ -326,9 +326,15 @@ internal static class Desktop
     public static void SetTheme(string preference)
     {
         var light = preference == "light" || preference == "system" && UsesLightTheme;
+#pragma warning disable WPF0001 // WPF exposes the Windows 11 Fluent theme selector as experimental.
+        Application.Current.ThemeMode = preference switch
+        {
+            "light" => System.Windows.ThemeMode.Light, "dark" => System.Windows.ThemeMode.Dark, _ => System.Windows.ThemeMode.System
+        };
+#pragma warning restore WPF0001
         var colors = light
-            ? new[] { "#F4FAF9", "#FFFFFF", "#DBE8E5", "#172C2B", "#425F5B", "#006552", "#FFFFFF", "#E0F3EE", "#AA2742" }
-            : new[] { "#101C20", "#192A2D", "#2B4346", "#EAF8F4", "#A8C1BC", "#72E1C0", "#102524", "#233B3C", "#FF94A7" };
+            ? new[] { "#F3F3F3", "#FDFDFD", "#D4D4D4", "#1A1A1A", "#535353", "#005FB8", "#FFFFFF", "#E8EEF5", "#AA2742" }
+            : new[] { "#202020", "#2B2B2B", "#464646", "#F5F5F5", "#C5C5C5", "#76B9ED", "#101820", "#363B40", "#FF94A7" };
         string[] keys = ["Panel", "Surface", "Stroke", "Ink", "Muted", "Accent", "OnAccent", "Hover", "Error"];
         for (var index = 0; index < keys.Length; index++)
         {

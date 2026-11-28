@@ -14,7 +14,7 @@ internal static partial class TextProcessing
             cleaned = EnglishHesitations().Replace(cleaned, "");
         if (language is "" or "de" or "en")
             cleaned = RepeatedPronouns().Replace(cleaned, "$1");
-        return cleaned.Trim().Length == 0 ? text : cleaned.Trim();
+        return cleaned.Trim();
     }
 
     [GeneratedRegex("""(?<![\p{L}\p{N}"'„“”‘’«»])(?:ä+h+m*|ö+h+m+)(?![\p{L}\p{N}"'„“”‘’«»])(?:[ \t]*,[ \t]*|[ \t]+)?""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -34,7 +34,7 @@ internal static partial class TextProcessing
         return BreakCommands().Replace(text, match => match.Groups["paragraph"].Success ? "\r\n\r\n" : "\r\n");
     }
 
-    [GeneratedRegex("""[ \t]*(?<![\p{L}\p{N}"'„“”])\b(?:(?<paragraph>neuer Absatz|neuen Absatz|new paragraph)|neue Zeile|Zeilenumbruch|new line|line break)\b(?!["'„“”])(?:[.,;:]?[ \t]*)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("""[ \t]*(?<![\p{L}\p{N}"'„“”‘’«»])\b(?:(?<paragraph>neuer Absatz|neuen Absatz|new paragraph)|neue Zeile|Zeilenumbruch|new line|line break)\b(?!["'„“”‘’«»])(?:[.,;:]?[ \t]*)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BreakCommands();
 
     public static async Task<string> TransformAsync(

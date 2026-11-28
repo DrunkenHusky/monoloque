@@ -25,7 +25,9 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
                 language = OfflineLanguage.Detect(spoken.Text);
             result = TextProcessing.FormatDictation(result, language, prefs.Polish, prefs.SpokenBreaks);
 
-            if (draft.Action is not null || draft.NeedsTranslation && !Language.Matches(language, draft.TargetLanguage))
+            if (draft.Action is null && draft.NeedsTranslation && language.Length == 0)
+                notice = T.Get("UnknownDictationLanguage");
+            else if (draft.Action is not null || draft.NeedsTranslation && !Language.Matches(language, draft.TargetLanguage))
             {
                 await local.ReleaseModelsAsync(token);
                 try { (result, textEngine) = await local.TransformAsync(result, Language.NameOf(draft.TargetLanguage), progress, token, prefs.AllowCpuTranslation, draft.Action, draft.PersonalStyle); }

@@ -1,6 +1,6 @@
 <Window x:Class="Monoloque.HistoryWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        FontFamily="Segoe UI" FontSize="14" Foreground="{DynamicResource Ink}" Background="{DynamicResource Panel}"
+        FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" Foreground="{DynamicResource Ink}" Background="{DynamicResource Panel}"
         Title="{DynamicResource History}" Width="520" Height="480" MinWidth="420" MinHeight="350"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False" PreviewKeyDown="KeepKeyboardActions">
   <DockPanel Margin="20">

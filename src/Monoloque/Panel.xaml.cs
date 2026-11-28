@@ -33,6 +33,8 @@ public partial class Panel : Window
     private Phase phase;
     private Draft? draft;
     private MicrophoneCapture? microphone;
+    private InstantDictation? instant;
+    private Task? stopping;
     private FileSystemWatcher? screenshotsWatcher;
     private CancellationTokenSource? workCancellation;
     private Task? work;
@@ -279,7 +281,7 @@ public partial class Panel : Window
         if (!await CheckModelsAsync(next, interactive) || !CanStart || !AllowMicrophone(interactive))
             return false;
 
-        if (interactive)
+        if (interactive && !instantMode)
             AskAboutAutoCopy();
         if (!CanStart)
             return false;
@@ -290,11 +292,14 @@ public partial class Panel : Window
             CleanScreenshots();
             store.SaveDraft(next);
             input = new MicrophoneCapture(preferences.Microphone, store.AudioPath(next));
+            if (instantMode)
+                instant = new InstantDictation(local, store, next, preferences, input.BytesPerSecond,
+                    message => { detail = message; RenderDetails(); }, lifetime.Token);
             input.Start();
             microphone = input;
             draft = next;
             phase = Phase.Recording;
-            detail = "";
+            detail = instantMode ? T.Get("LiveTarget") : "";
             statusOverride = null;
             elapsed.Restart();
             timer.Start();
@@ -304,6 +309,7 @@ public partial class Panel : Window
                 StartScreenshotWatcher(next);
             Desktop.Sound(preferences.Sounds);
             Render();
+            instant?.Tick(0);
             _ = ObserveMicrophoneAsync(input);
             return true;
         }
@@ -317,6 +323,7 @@ public partial class Panel : Window
                 draft = null;
                 phase = previousPhase;
             }
+            await AbortInstantAsync();
             input?.Dispose();
             SafeDiscard(next);
             detail = T.Get("MicError");
@@ -393,6 +400,7 @@ public partial class Panel : Window
         EndRecordingListeners();
         microphone = null;
         input.Dispose();
+        await AbortInstantAsync();
         detail = T.Get("MicError");
         Render();
     }
@@ -402,6 +410,7 @@ public partial class Panel : Window
         if (phase != Phase.Recording || microphone is null)
             return;
 
+        instant?.Tick(microphone.BytesWritten);
         LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
         if (displayedSecond != (int)elapsed.Elapsed.TotalSeconds)
             UpdateRecordingStatus();
@@ -409,7 +418,9 @@ public partial class Panel : Window
             _ = StopAsync();
     }
 
-    private async Task StopAsync()
+    private Task StopAsync() => stopping is { IsCompleted: false } ? stopping : stopping = FinishRecordingAsync();
+
+    private async Task FinishRecordingAsync()
     {
         if (phase != Phase.Recording || microphone is null)
             return;
@@ -419,15 +430,28 @@ public partial class Panel : Window
         Render();
         try
         {
+            var capture = microphone;
             await EndMicrophoneAsync();
-            await ProcessDraftAsync();
+            await WaitForAttachmentsAsync();
+            var live = instant;
+            instant = null;
+            var result = live is null ? null : await live.FinishAsync(capture.BytesWritten);
+            if (!closing) await ProcessDraftAsync(result);
         }
-        catch (Exception)
+        catch (Exception error)
         {
+            await AbortInstantAsync();
             phase = Phase.Failed;
-            detail = T.Get("MicError");
+            detail = error.Message;
             Render();
         }
+    }
+
+    private async Task AbortInstantAsync()
+    {
+        var live = instant;
+        instant = null;
+        if (live is not null) await live.AbortAsync();
     }
 
     private async Task EndMicrophoneAsync()
@@ -450,7 +474,7 @@ public partial class Panel : Window
         screenshotsWatcher = null;
     }
 
-    private async Task ProcessDraftAsync()
+    private async Task ProcessDraftAsync(Dictation? liveResult = null)
     {
         if (closing || draft is not { } pending)
             return;
@@ -465,7 +489,7 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 Dictation result;
-                try { result = await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
+                try { result = liveResult ?? await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
 
                 store.Complete(pending);
@@ -480,7 +504,7 @@ public partial class Panel : Window
                 phase = Phase.Ready;
                 detail = result.Notice ?? result.Engine;
                 Render();
-                if (preferences.AutoCopy == "allow")
+                if (liveResult is null && preferences.AutoCopy == "allow")
                     await CopyResultAsync(result);
             });
         }
@@ -534,7 +558,7 @@ public partial class Panel : Window
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
                 var medium = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi;
-                var translation = writingAction is not null || preferences.WritingActions.Count > 0 || preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
+                var translation = writingAction is not null || preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
                 var label = await ModelSetup.PrepareAsync(medium, translation, progress, token);
                 detail = RyzenSpeech.IsRyzenAi
                     ? await Task.Run(() => local.VerifySpeechAsync(progress, token, medium), token)
@@ -562,6 +586,7 @@ public partial class Panel : Window
         phase = Phase.Busy;
         EndRecordingListeners();
         Render();
+        await AbortInstantAsync();
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
         await WaitForAttachmentsAsync();
@@ -1274,8 +1299,10 @@ public partial class Panel : Window
 
         closing = true;
         await lifetime.CancelAsync();
+        if (stopping is { IsCompleted: false }) await stopping;
         if (phase == Phase.Recording)
             EndRecordingListeners();
+        await AbortInstantAsync();
         try { await EndMicrophoneAsync(); }
         catch (Exception) { }
         await WaitForAttachmentsAsync();
@@ -1354,10 +1381,12 @@ public partial class Panel : Window
         var result = Selected;
         ModeLabel.Text = instantMode ? T.Get("InstantMode") : writingAction?.Name ?? T.Get("PlainMode");
         ModeButton.IsEnabled = CanStart;
-        MainLabel.Text = T.Get(phase switch
+        MainButton.ToolTip = T.Get(phase switch
         {
             Phase.Recording => "Stop", Phase.Busy => "Cancel", Phase.Failed => "Retry", _ => "Start"
         });
+        if ((CanStart || recording) && preferences.RecordShortcut.Length > 0)
+            MainButton.ToolTip += " · " + preferences.RecordShortcut;
         MainGlyph.Text = phase switch
         {
             Phase.Recording => "\uE71A", Phase.Busy => "\uE711", Phase.Failed => "\uE72C", _ => "\uE720"
@@ -1376,7 +1405,7 @@ public partial class Panel : Window
         SetHighlight(ClipboardButton, pending?.IncludeClipboard == true);
         ContextButton.Visibility = Visible((recording || CanStart) && preferences.Context.Length > 0);
         SetHighlight(ContextButton, recording ? pending?.IncludeContext == true : !skipContext);
-        TranslateButton.Visibility = Visible((recording || CanStart) && preferences.TargetLanguage.Length > 0);
+        TranslateButton.Visibility = Visible(!instantMode && (recording || CanStart) && preferences.TargetLanguage.Length > 0);
         var translate = recording ? pending?.TargetLanguage.Length > 0 : !skipTranslation;
         TargetLabel.Text = translate && preferences.TargetLanguage.Length > 0
             ? " " + preferences.TargetLanguage[..Math.Min(2, preferences.TargetLanguage.Length)].ToUpperInvariant() : "";

@@ -117,7 +117,10 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             }
         }
         if (inspectTranslation && RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder))
+        {
+            OfflinePolicy.RequireProtection(VulkanTranslation.Worker);
             translation = true;
+        }
         if (speech && (translation || !inspectTranslation)) return (true, translation);
 
         var cacheRoot = Path.Combine(dataFolder, "ai");
@@ -173,14 +176,16 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
     }
 
+    internal RyzenSpeech? CreateSpeechSession(bool medium) => RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder, medium) : null;
+
     public async Task<SpeechPart> TranscribeAsync(
-        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token, bool medium = false)
+        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token, bool medium = false, RyzenSpeech? session = null)
     {
         OfflinePolicy.RequireProtection();
         var parts = new List<string>();
         var engines = new List<string>();
         var languages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var native = RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder, medium) : null;
+        var native = session ?? CreateSpeechSession(medium);
         var index = 0;
         foreach (var file in files)
         {

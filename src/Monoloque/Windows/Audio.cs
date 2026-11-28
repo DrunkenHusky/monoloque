@@ -33,6 +33,9 @@ internal sealed class MicrophoneCapture : IDisposable
     private long lastFlush = Environment.TickCount64;
     private bool disposed;
 
+    private long bytesWritten;
+    public long BytesWritten => Interlocked.Read(ref bytesWritten);
+    public int BytesPerSecond => meterFormat.AverageBytesPerSecond;
     public float Level => Volatile.Read(ref level);
     public Task Completion => stopped.Task;
 
@@ -80,6 +83,7 @@ internal sealed class MicrophoneCapture : IDisposable
             try
             {
                 writer.Write(args.Buffer, 0, args.BytesRecorded);
+                Interlocked.Add(ref bytesWritten, args.BytesRecorded);
                 if (Environment.TickCount64 - lastFlush > 1000)
                 {
                     writer.Flush();
@@ -198,6 +202,35 @@ internal static class AudioFiles
             used -= end;
             Buffer.BlockCopy(buffer, end, buffer, 0, used);
         }
+    }
+
+    // Return null until the last encrypted WASAPI block has been flushed.
+    internal static bool? WriteLiveWindow(string recording, long start, ref long end, bool closed, string destination, CancellationToken token)
+    {
+        using var reader = PrivateRecording.Open(recording);
+        if (reader.Length < end)
+        {
+            if (closed || reader.Length <= start) return null;
+            end = reader.Length;
+        }
+        reader.Position = start;
+        var count = checked((int)(end - start));
+        var samples = new byte[count];
+        reader.ReadExactly(samples);
+        using var raw = new RawSourceWaveStream(new MemoryStream(samples), reader.WaveFormat);
+        var format = new WaveFormat(16000, 16, 1);
+        using var converted = new MediaFoundationResampler(raw, format) { ResamplerQuality = 60 };
+        using var writer = new WaveFileWriter(destination, format);
+        var buffer = new byte[16384];
+        var heard = false;
+        int read;
+        while ((read = converted.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            heard |= HasSound(buffer.AsSpan(0, read));
+            writer.Write(buffer, 0, read);
+        }
+        return heard;
     }
 
     private static WaveStream OpenMedia(FileStream source, string path)
