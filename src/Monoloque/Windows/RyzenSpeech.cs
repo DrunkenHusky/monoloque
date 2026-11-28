@@ -119,7 +119,9 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
                     confirmed = true;
                     active();
                 }
-                if (backend == "vulkan" && (line.Contains(": no GPU found", StringComparison.Ordinal) ||
+                if (backend == "npu" && (line.Contains(": failed to load Vitis AI model", StringComparison.Ordinal) ||
+                    line.Contains(": failed to acquire Vitis AI I/O tensors", StringComparison.Ordinal)) ||
+                    backend == "vulkan" && (line.Contains(": no GPU found", StringComparison.Ordinal) ||
                     line.Contains(": failed to initialize Vulkan", StringComparison.Ordinal)))
                 {
                     confirmed = false;
@@ -136,7 +138,6 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             var text = string.Concat(result.GetProperty("transcription").EnumerateArray()
                 .Select(segment => segment.GetProperty("text").GetString()));
             return (text.Trim(), result.GetProperty("result").GetProperty("language").GetString() ?? "");
-
         }
         finally
         {

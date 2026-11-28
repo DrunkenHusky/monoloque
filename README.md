@@ -31,7 +31,7 @@ Alle drei globalen Kürzel sind unter **Einstellungen → Panel** änderbar. Dr�
   <img src="docs/images/verlauf-motiv.webp" width="49%" alt="Der Zwischenablageverlauf lässt sich mit Strg+Alt+V öffnen."/>
 </p>
 
-Die Bilder zeigen Monoloque 0.3 mit Beispieldaten. Ab 0.4 ist das Panel 252 Anzeigeeinheiten breit. Das Mikrofonsymbol startet die Aufnahme, das Stoppsymbol beendet sie.
+Die Screenshots zeigen Monoloque 0.4 unter Windows mit Beispieldaten. Das Panel ist 252 Anzeigeeinheiten breit. Das Mikrofonsymbol startet die Aufnahme, das Stoppsymbol beendet sie.
 
 | Aufnahme | Verarbeitung | Fertiges Diktat |
 | --- | --- | --- |

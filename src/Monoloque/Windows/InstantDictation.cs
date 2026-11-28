@@ -78,7 +78,11 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
                 cancel.Token.ThrowIfCancellationRequested();
                 var end = piece.End;
                 var closed = piece.Closed;
-                if (end - piece.Start < rate / 5 && closed) { waiting.Dequeue(); continue; }
+                if (closed && (end == piece.Checked || end - piece.Start < rate / 5))
+                {
+                    waiting.Dequeue();
+                    continue;
+                }
                 if (!closed && end - piece.Checked < rate * 2L) break;
                 var decoded = await Task.Run(() => DecodeAsync(piece.Start, end, closed, cancel.Token), cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();

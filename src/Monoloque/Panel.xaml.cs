@@ -249,14 +249,14 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 progress(T.Get("CheckingModels"));
-                var canToggle = !string.IsNullOrEmpty(preferences.TargetLanguage) &&
+                var canToggle = !instantMode && !string.IsNullOrEmpty(preferences.TargetLanguage) &&
                     !Core.Language.Matches(next.Language, preferences.TargetLanguage);
                 var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.Action is not null || next.NeedsTranslation || canToggle,
                     preferences.AllowCpuTranslation, token), token);
                 token.ThrowIfCancellationRequested();
                 translationInstalled = installed.Translation;
                 missing = !installed.Speech ? (next.MediumSpeech ? "Whisper Medium" : LocalAi.SpeechModel) :
-                    (next.Action is not null || next.NeedsTranslation) && !installed.Translation ? LocalAi.TextModel : null;
+                    (next.Action is not null || next.NeedsTranslation && next.Language.Length > 0) && !installed.Translation ? LocalAi.TextModel : null;
             });
         }
         catch (Exception error)
@@ -558,7 +558,7 @@ public partial class Panel : Window
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
                 var medium = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi;
-                var translation = writingAction is not null || preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
+                var translation = writingAction is not null || !instantMode && preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
                 var label = await ModelSetup.PrepareAsync(medium, translation, progress, token);
                 detail = RyzenSpeech.IsRyzenAi
                     ? await Task.Run(() => local.VerifySpeechAsync(progress, token, medium), token)

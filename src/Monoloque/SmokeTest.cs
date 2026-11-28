@@ -31,6 +31,19 @@ internal static class SmokeTest
             Check(panel.MainButton.Width == 32 && panel.MainButton.Content == panel.MainGlyph &&
                 System.Windows.Automation.AutomationProperties.GetName(panel.MainButton).Contains(defaults.RecordShortcut),
                 "Compact microphone button exposes its shortcut to assistive technology");
+            var preflightFrame = new DispatcherFrame();
+            var preflight = panel.Dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    Check(!await panel.StartRecordingAsync(interactive: false) &&
+                        panel.DetailText.Text.Contains(LocalAi.SpeechModel, StringComparison.OrdinalIgnoreCase) &&
+                        !Directory.EnumerateFiles(root, "*.mqa").Any(), "Missing models block capture before microphone access");
+                }
+                finally { preflightFrame.Continue = false; }
+            }).Task.Unwrap();
+            Dispatcher.PushFrame(preflightFrame);
+            preflight.GetAwaiter().GetResult();
             VerifyClipboardPrivacy(panel, root);
             settings.Close();
             panel.Hide();
@@ -209,6 +222,8 @@ internal static class SmokeTest
             VerifyInstalledImport(local, sample, "en", "country");
             if (question is not null)
             {
+                var automatic = local.TranscribeAsync([question], "", Progress, timeout.Token).GetAwaiter().GetResult();
+                File.AppendAllLines(report, [$"Synthetic question, automatic ASR: {automatic.Language} | {automatic.Text} | Windows language: {OfflineLanguage.Detect(automatic.Text)}"]);
                 VerifyInstalledImport(local, question, "", "über dich", "de");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
             }
@@ -243,7 +258,7 @@ internal static class SmokeTest
                     await panel.ProcessFileAsync(sample);
                     var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
                     Check(preview.IsVisible && preview.Text.Contains(expected, StringComparison.OrdinalIgnoreCase),
-                        "Installed import displays the real transcript");
+                        $"Installed fixture import ({language} → {target}) returned “{preview.Text}” ({panel.DetailText.Text})");
                     if (target.Length > 0)
                         Check(panel.OriginalButton.Visibility == Visibility.Collapsed &&
                             !panel.DetailText.Text.Contains("Qwen", StringComparison.OrdinalIgnoreCase),

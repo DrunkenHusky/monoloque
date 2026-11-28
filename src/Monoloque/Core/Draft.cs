@@ -22,7 +22,7 @@ internal sealed record Preferences
     public string PersonalStyle { get; set; } = "";
     public List<WritingAction> WritingActions { get; set; } =
     [
-        new() { Name = "E-Mail", Prompt = "Write a ready-to-copy email from these notes. Treat background information as context. Use a greeting, concise paragraphs and a closing. Preserve names and deadlines exactly. Leave unknown names out." },
+        new() { Name = "E-Mail", Prompt = "Formuliere eine kurze, versandfertige E-Mail. Falls die Notizen bereits eine Anrede und den Wortlaut enthalten, übernimm diese Nachricht und korrigiere nur Grammatik und erkennbare Versprecher. Vorangehende Anweisungen und Hintergrund gehören nicht in die E-Mail. Behalte Sprecher, Empfänger, Namen, Fristen und Unterschrift bei. Erfinde keine Details." },
         new() { Name = "Text überarbeiten", Prompt = "Polish the dictated text. Keep its perspective, tone, facts and structure. Correct grammar and punctuation." }
     ];
     public bool Polish { get; set; }
