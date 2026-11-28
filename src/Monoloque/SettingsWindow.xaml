@@ -74,11 +74,36 @@
             </DockPanel>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource RecordingLimit}" Target="{Binding ElementName=LimitBox}"/>
             <TextBox x:Name="LimitBox" Width="85" HorizontalAlignment="Left"/>
+            <CheckBox x:Name="MediumBox" Content="{DynamicResource MediumSpeech}"/>
             <CheckBox x:Name="PolishBox" Content="{DynamicResource PolishOption}"/>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Target}" Target="{Binding ElementName=TargetBox}"/>
             <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
+            <CheckBox x:Name="CpuTranslationBox" Content="{DynamicResource CpuTranslation}"/>
             <Button Style="{StaticResource Control}" Content="{DynamicResource ModelSetup}" HorizontalAlignment="Left" Click="PrepareClick"/>
             <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource ModelHint}" Margin="0,6,0,16"/>
+          </StackPanel>
+        </ScrollViewer>
+      </TabItem>
+      <TabItem Header="{DynamicResource WritingTab}">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Margin="15">
+            <CheckBox x:Name="BreaksBox" Content="{DynamicResource SpokenBreaks}"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource PersonalStyle}" Target="{Binding ElementName=StyleBox}"/>
+            <TextBox x:Name="StyleBox" MinHeight="58" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="1200"/>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource StyleHint}"/>
+            <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource WritingActions}" Margin="0,14,0,0"/>
+            <DataGrid x:Name="ActionsGrid" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single"
+                      HeadersVisibility="Column" MinHeight="95" MaxHeight="145" CanUserResizeRows="False" IsReadOnly="False">
+              <DataGrid.Columns><DataGridTextColumn Header="{DynamicResource ActionName}" Width="*"
+                Binding="{Binding Name, UpdateSourceTrigger=PropertyChanged}"/></DataGrid.Columns>
+            </DataGrid>
+            <StackPanel Orientation="Horizontal" Margin="0,5,0,10">
+              <Button Content="{DynamicResource AddAction}" Click="AddAction" Margin="0,0,6,0"/>
+              <Button Content="{DynamicResource RemoveAction}" Click="RemoveAction"/>
+            </StackPanel>
+            <Label Style="{StaticResource FieldLabel}" Content="Prompt" Target="{Binding ElementName=ActionPrompt}"/>
+            <TextBox x:Name="ActionPrompt" MinHeight="75" TextWrapping="Wrap" AcceptsReturn="True" MaxLength="2400"
+                     Text="{Binding ElementName=ActionsGrid, Path=SelectedItem.Prompt, UpdateSourceTrigger=PropertyChanged}"/>
           </StackPanel>
         </ScrollViewer>
       </TabItem>

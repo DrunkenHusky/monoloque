@@ -25,7 +25,11 @@
                   StrokeEndLineCap="Round" VerticalAlignment="Center" HorizontalAlignment="Center"
                   Data="M 0,5 L 0,9 M 3,2 L 3,12 M 6,0 L 6,14 M 9,3 L 9,11 M 12,5 L 12,9"/>
           </Border>
-          <TextBlock Text="Monoloque" FontWeight="SemiBold" FontSize="12" Margin="5,0,0,0" VerticalAlignment="Center"/>
+          <Button x:Name="ModeButton" Style="{StaticResource PanelIcon}" Margin="5,0,0,0" Click="ChooseMode"
+                  ToolTip="{DynamicResource ChooseMode}" AutomationProperties.Name="{DynamicResource ChooseMode}">
+            <StackPanel Orientation="Horizontal"><TextBlock x:Name="ModeLabel" MaxWidth="108" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" FontSize="12"/>
+              <TextBlock Style="{StaticResource Icon}" Text="&#xE70D;" FontSize="10" Margin="6,0,1,0"/></StackPanel>
+          </Button>
         </StackPanel>
         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,4,0">
           <Button x:Name="SettingsButton" Style="{StaticResource PanelIcon}" Click="OpenSettings" Margin="0,0,2,0"

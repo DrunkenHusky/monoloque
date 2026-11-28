@@ -121,8 +121,9 @@ jobs:
             throw 'Installer did not create the expected outbound firewall rule'
           }
           if ($env:ARCH -eq 'x64') {
-            foreach ($backend in 'npu', 'vulkan') {
-              $worker = Join-Path $dir "engines\$backend\whisper-cli.exe"
+            foreach ($backend in 'npu', 'vulkan', 'translation') {
+              $name = if ($backend -eq 'translation') { 'llama-completion.exe' } else { 'whisper-cli.exe' }
+              $worker = Join-Path $dir "engines\$backend\$name"
               $workerRule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($worker)"
               if ($workerRule.Action -ne 'Block' -or $workerRule.Direction -ne 'Outbound') { throw "Missing protection for $backend" }
               & $worker --help
@@ -211,8 +212,9 @@ jobs:
           }
 
           if ($env:ARCH -eq 'x64') {
-            foreach ($backend in 'npu', 'vulkan') {
-              $worker = Join-Path $dir "engines\$backend\whisper-cli.exe"
+            foreach ($backend in 'npu', 'vulkan', 'translation') {
+              $name = if ($backend -eq 'translation') { 'llama-completion.exe' } else { 'whisper-cli.exe' }
+              $worker = Join-Path $dir "engines\$backend\$name"
               if ((Test-Path $worker) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($worker)" -ErrorAction SilentlyContinue)) {
                 throw "Uninstall left $backend or its firewall rule behind"
               }

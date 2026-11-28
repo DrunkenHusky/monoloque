@@ -15,21 +15,23 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
 
             progress(T.Get("ProgressAudio"));
             var files = AudioFiles.Segment(draft.ImportedFile ?? store.RecordingInput(draft), work, token);
-            var spoken = await local.TranscribeAsync(files, draft.Language, progress, token);
+            var spoken = await local.TranscribeAsync(files, draft.Language, progress, token, draft.MediumSpeech);
 
             string? notice = null;
             var result = spoken.Text;
             string? textEngine = null;
-            if (prefs.Polish)
-                result = TextProcessing.RemoveHesitations(result, draft.Language);
+            var language = draft.Language.Length > 0 ? draft.Language : spoken.Language;
+            if (draft.NeedsTranslation && language.Length == 0)
+                language = OfflineLanguage.Detect(spoken.Text);
+            result = TextProcessing.FormatDictation(result, language, prefs.Polish, prefs.SpokenBreaks);
 
-            if (draft.TargetLanguage.Length > 0 && draft.TargetLanguage != draft.Language)
+            if (draft.Action is not null || draft.NeedsTranslation && !Language.Matches(language, draft.TargetLanguage))
             {
                 await local.ReleaseModelsAsync(token);
-                try { (result, textEngine) = await local.TransformAsync(result, Language.NameOf(draft.TargetLanguage), progress, token); }
-                catch (Exception) when (!token.IsCancellationRequested)
+                try { (result, textEngine) = await local.TransformAsync(result, Language.NameOf(draft.TargetLanguage), progress, token, prefs.AllowCpuTranslation, draft.Action, draft.PersonalStyle); }
+                catch (Exception error) when (!token.IsCancellationRequested)
                 {
-                    notice = T.Get("TranslationFailed");
+                    notice = error.Message == T.Get("TranslationHardware") ? error.Message : T.Get(draft.Action is null ? "TranslationFailed" : "WritingFailed");
                 }
             }
 

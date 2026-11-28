@@ -60,7 +60,7 @@ english.FirewallRemoveError=The firewall rule for the removed Monoloque.exe rema
 #if Arch == "arm64"
   #define LastRule 0
 #else
-  #define LastRule 2
+  #define LastRule 3
 #endif
 
 var
@@ -72,6 +72,7 @@ begin
   case CurrentRule of
     1: Result := ExpandConstant('{app}\engines\npu\whisper-cli.exe');
     2: Result := ExpandConstant('{app}\engines\vulkan\whisper-cli.exe');
+    3: Result := ExpandConstant('{app}\engines\translation\llama-completion.exe');
   else
     Result := ExpandConstant('{app}\Monoloque.exe');
   end;

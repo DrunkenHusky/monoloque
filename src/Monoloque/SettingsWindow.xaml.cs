@@ -14,6 +14,7 @@ public partial class SettingsWindow : Window
     private readonly Preferences original;
     private readonly Action<Preferences> apply;
     private bool autoCopyTouched;
+    private readonly System.Collections.ObjectModel.ObservableCollection<WritingAction> actions;
     public bool PrepareRequested { get; private set; }
 
     internal SettingsWindow(Preferences prefs, Action<Preferences> apply)
@@ -23,6 +24,11 @@ public partial class SettingsWindow : Window
         SourceInitialized += (_, _) => Desktop.ProtectFromCapture(new System.Windows.Interop.WindowInteropHelper(this).Handle);
         original = prefs;
         this.apply = apply;
+        actions = new(prefs.WritingActions.Select(a => a with { }));
+        ActionsGrid.ItemsSource = actions;
+        ActionsGrid.SelectedIndex = actions.Count == 0 ? -1 : 0;
+        StyleBox.Text = prefs.PersonalStyle;
+        BreaksBox.IsChecked = prefs.SpokenBreaks;
         VersionText.Text = typeof(SettingsWindow).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0];
 
@@ -32,7 +38,10 @@ public partial class SettingsWindow : Window
         TargetBox.SelectedValue = prefs.TargetLanguage;
         LoadMics(prefs.Microphone);
         LimitBox.Text = prefs.MaxMinutes.ToString(CultureInfo.InvariantCulture);
+        MediumBox.Visibility = RyzenSpeech.IsRyzenAi ? Visibility.Visible : Visibility.Collapsed;
+        MediumBox.IsChecked = prefs.MediumSpeech;
         PolishBox.IsChecked = prefs.Polish;
+        CpuTranslationBox.IsChecked = prefs.AllowCpuTranslation;
 
         TopBox.IsChecked = prefs.AlwaysOnTop;
         LoginBox.IsChecked = prefs.LaunchAtLogin;
@@ -59,6 +68,20 @@ public partial class SettingsWindow : Window
         NoteBox.Text = prefs.Context;
         ShotNoteBox.Text = prefs.ScreenshotNote;
         AutomationBox.IsChecked = prefs.EnableAutomation;
+    }
+
+    private void AddAction(object sender, RoutedEventArgs e)
+    {
+        var action = new WritingAction { Name = T.Get("NewAction") };
+        actions.Add(action);
+        ActionsGrid.SelectedItem = action;
+        ActionsGrid.ScrollIntoView(action);
+        ActionPrompt.Focus();
+    }
+
+    private void RemoveAction(object sender, RoutedEventArgs e)
+    {
+        if (ActionsGrid.SelectedItem is WritingAction action) actions.Remove(action);
     }
 
     private void LoadMics(string selected)
@@ -110,12 +133,24 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        ActionsGrid.CommitEdit();
+        if (actions.Any(a => string.IsNullOrWhiteSpace(a.Name) || string.IsNullOrWhiteSpace(a.Prompt)) ||
+            actions.GroupBy(a => a.Name.Trim(), StringComparer.CurrentCultureIgnoreCase).Any(g => g.Count() > 1))
+        {
+            ErrorText.Text = T.Get("InvalidAction");
+            return;
+        }
         var value = original with
         {
             Language = LanguageBox.SelectedValue as string ?? "",
             TargetLanguage = TargetBox.SelectedValue as string ?? "",
             Microphone = MicrophoneBox.SelectedValue as string ?? "",
             MaxMinutes = limit,
+            WritingActions = actions.Select(a => a with { Name = a.Name.Trim(), Prompt = a.Prompt.Trim() }).ToList(),
+            PersonalStyle = StyleBox.Text.Trim(),
+            SpokenBreaks = BreaksBox.IsChecked == true,
+            MediumSpeech = MediumBox.IsChecked == true,
+            AllowCpuTranslation = CpuTranslationBox.IsChecked == true,
             Polish = PolishBox.IsChecked == true,
             AlwaysOnTop = TopBox.IsChecked == true,
             LaunchAtLogin = LoginBox.IsChecked == true,
