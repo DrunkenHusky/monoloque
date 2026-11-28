@@ -83,6 +83,10 @@ jobs:
         shell: pwsh
         run: ./packaging/whisper.ps1 -PublishPath artifacts/app
 
+      - name: Package the offline audio language detector
+        shell: pwsh
+        run: ./packaging/language.ps1 -PublishPath artifacts/app -Arch $env:ARCH
+
       - name: Build Inno Setup installer
         shell: pwsh
         env:

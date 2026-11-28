@@ -102,7 +102,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     }
 
     // Inspect installed files without loading model weights, opening the microphone or provisioning.
-    public async Task<(bool Speech, bool Translation)> CheckInstallationAsync(bool medium, bool inspectTranslation, bool allowCpuTranslation, CancellationToken token)
+    public async Task<(bool Speech, bool Translation)> CheckInstallationAsync(bool medium, bool inspectTranslation, bool allowCpuTranslation, CancellationToken token, bool automaticLanguage = false)
     {
         token.ThrowIfCancellationRequested();
         OfflinePolicy.RequireProtection();
@@ -148,6 +148,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             }
             if (speech && (translation || !inspectTranslation)) break;
         }
+        if (automaticLanguage && speech && !SpeechLanguage.Installed)
+            throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
         return (speech, translation);
     }
 
@@ -192,15 +194,18 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             token.ThrowIfCancellationRequested();
             index++;
             var accelerated = native is null ? null : await native.TryAsync(file, language, index, progress, token);
+            var source = language;
+            if (accelerated is null && source.Length == 0)
+                source = SpeechLanguage.Detect(file, token);
             var part = accelerated ?? await UseModelAsync(SpeechModel, progress, token, async model =>
             {
                 var client = await model.GetAudioClientAsync(token);
-                client.Settings.Language = string.IsNullOrEmpty(language) ? null : Language.SpeechCode(language);
+                client.Settings.Language = Language.SpeechCode(source);
                 client.Settings.Temperature = 0;
                 var engine = Label(model);
                 progress(T.Format("ProgressSpeech", engine, index));
                 var response = await client.TranscribeAudioAsync(file, token);
-                return new SpeechPart(response.Text, engine, response.Language ?? "");
+                return new SpeechPart(response.Text, engine, source);
             });
             if (!string.IsNullOrWhiteSpace(part.Text))
             {

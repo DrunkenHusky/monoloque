@@ -252,7 +252,7 @@ public partial class Panel : Window
                 var canToggle = !instantMode && !string.IsNullOrEmpty(preferences.TargetLanguage) &&
                     !Core.Language.Matches(next.Language, preferences.TargetLanguage);
                 var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.Action is not null || next.NeedsTranslation || canToggle,
-                    preferences.AllowCpuTranslation, token), token);
+                    preferences.AllowCpuTranslation, token, next.Language.Length == 0), token);
                 token.ThrowIfCancellationRequested();
                 translationInstalled = installed.Translation;
                 missing = !installed.Speech ? (next.MediumSpeech ? "Whisper Medium" : LocalAi.SpeechModel) :

@@ -65,6 +65,7 @@ internal static class T
         ["NewAction"] = ("Neue Aktion", "New action"),
         ["InvalidAction"] = ("Jede Schreibaktion braucht einen eigenen Namen und einen Prompt.", "Each writing action needs a unique name and a prompt."),
         ["PlainMode"] = ("Nur diktieren", "Dictation"),
+        ["LanguageDetectorMissing"] = ("Die automatische Spracherkennung ist nicht verfügbar. Repariere die Installation oder wähle eine Eingabesprache.", "Automatic language identification is unavailable. Repair the installation or choose an input language."),
         ["UnknownDictationLanguage"] = ("Sprache unklar. Originaldiktat übernommen.", "Language unclear. Original dictation retained."),
         ["LiveTarget"] = ("Zielzelle oder Textfeld anklicken", "Click the destination cell or text field"),
         ["LivePreserved"] = ("Ziel nicht mehr beschreibbar. Der vollständige Text bleibt im Verlauf.", "Destination unavailable. The full text is kept in history."),
