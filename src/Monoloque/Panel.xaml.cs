@@ -497,7 +497,7 @@ public partial class Panel : Window
                 try
                 {
                     result = live is not null
-                        ? await live.FinishAsync(capturedBytes, token)
+                        ? await live.FinishAsync(capturedBytes, token, progress)
                         : await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token);
                 }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }

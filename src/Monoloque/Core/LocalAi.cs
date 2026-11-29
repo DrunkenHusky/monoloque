@@ -216,7 +216,10 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             var accelerated = native is null ? null : await native.TryAsync(file, language, index, progress, token);
             var source = language;
             if (accelerated is null && source.Length == 0)
+            {
+                progress(T.Get("ProgressLanguage"));
                 source = SpeechLanguage.Detect(file, token);
+            }
             var part = accelerated ?? await UseModelAsync(SpeechModel, progress, token, async model =>
             {
                 var client = await model.GetAudioClientAsync(token);

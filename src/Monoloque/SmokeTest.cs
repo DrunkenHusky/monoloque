@@ -235,7 +235,7 @@ internal static class SmokeTest
                 File.AppendAllLines(report, [$"Synthetic question, automatic ASR: {automatic.Language} | {automatic.Text} | Windows language: {OfflineLanguage.Detect(automatic.Text)}"]);
                 VerifyInstalledImport(local, question, "", "über dich", "de");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
-                VerifyInstantDictation(local, question, sample);
+                VerifyInstantDictation(local, question, sample, Progress);
                 File.AppendAllLines(report, ["PASS offline live dictation preserved all three visits when returning to a cell"]);
             }
             var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
@@ -327,13 +327,14 @@ internal static class SmokeTest
             "Preserve formulas created during dictation");
     }
 
-    private static void VerifyInstantDictation(LocalAi local, string firstAudio, string secondAudio)
+    private static void VerifyInstantDictation(LocalAi local, string firstAudio, string secondAudio, Action<string> progress)
     {
         var folder = Directory.CreateTempSubdirectory("Monoloque-live-");
         try
         {
             var store = new DraftStore(folder.FullName);
             var draft = new Draft();
+            progress("Preparing live dictation fixtures");
             var firstInput = ReadSamples(firstAudio);
             var secondInput = ReadSamples(secondAudio);
             Check(firstInput.Format.Equals(secondInput.Format), "Both test recordings use the same format");
@@ -358,7 +359,9 @@ internal static class SmokeTest
                     live.ObserveTarget(0, Bind(a));
                     live.ObserveTarget(firstInput.Bytes.Length, Bind(b));
                     live.ObserveTarget(firstInput.Bytes.Length + secondInput.Bytes.Length, Bind(a));
-                    var result = await live.FinishAsync(2L * firstInput.Bytes.Length + secondInput.Bytes.Length, timeout.Token);
+                    progress("Processing three visits in live dictation");
+                    var result = await live.FinishAsync(2L * firstInput.Bytes.Length + secondInput.Bytes.Length, timeout.Token, progress);
+                    progress("Validating live dictation results");
                     var first = a.Value2 as string ?? "";
                     var second = b.Value2 as string ?? "";
                     var questionCount = System.Text.RegularExpressions.Regex.Matches(first, "über dich", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count;

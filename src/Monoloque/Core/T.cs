@@ -53,6 +53,7 @@ internal static class T
         ["ProgressDownload"] = ("Lade {0} · {1:F0} %", "Downloading {0} · {1:F0}%"),
         ["ProgressLoad"] = ("Starte {0} …", "Loading {0} …"),
         ["ProgressSpeech"] = ("{0} · Abschnitt {1}", "{0} · part {1}"),
+        ["ProgressLanguage"] = ("Erkenne die Eingabesprache …", "Detecting the spoken language …"),
         ["ProgressTranslate"] = ("{0} · Übersetzung …", "{0} · translating …"),
         ["Prepared"] = ("Lokale Modelle bereit · {0}", "Local models ready · {0}"),
         ["FirewallRequired"] = ("Netzwerksperre für Monoloque fehlt. Aktiviere die Windows-Firewall für alle Profile und führe den Installer zur Reparatur aus.", "Monoloque’s network protection is unavailable. Enable Windows Firewall for all profiles and run the installer to repair the app rule."),

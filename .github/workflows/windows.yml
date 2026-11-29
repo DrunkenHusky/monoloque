@@ -166,9 +166,14 @@ jobs:
           if ($prepare.ExitCode) { throw "Model provisioning failed ($($prepare.ExitCode))" }
           $question = (Resolve-Path ".github/fixtures/diktatfrage.wav").Path
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-models.txt'
+          $started = Get-Date
           $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"", "`"$question`"") -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
-          if ($test.ExitCode -or !(Test-Path $report)) { throw "Offline model test failed ($($test.ExitCode))" }
+          if ($test.ExitCode -or !(Test-Path $report)) {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1026; StartTime=$started} -ErrorAction SilentlyContinue |
+              Where-Object { $_.Message -match 'Monoloque\.exe' } | Select-Object -First 4 | Format-List Id,Message
+            throw "Offline model test failed ($($test.ExitCode))"
+          }
 
       - name: Exercise the packaged Whisper decoder with a real question
         if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
