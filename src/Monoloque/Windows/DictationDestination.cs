@@ -18,9 +18,9 @@ internal abstract class DictationDestination(string key)
         try
         {
             var hwnd = GetForegroundWindow();
-            GetWindowThreadProcessId(hwnd, out var process);
+            var thread = GetWindowThreadProcessId(hwnd, out var process);
             if (process == 0 || process == Environment.ProcessId) return null;
-            if (ClassName(hwnd) == "XLMAIN") return ExcelCell.Capture(hwnd);
+            if (ClassName(hwnd) == "XLMAIN") return ExcelCell.Capture(hwnd, thread);
             var element = AutomationElement.FocusedElement;
             if (element is null || element.Current.ProcessId != process || element.Current.IsPassword ||
                 !element.Current.HasKeyboardFocus || !element.Current.IsEnabled ||
@@ -69,31 +69,56 @@ internal abstract class DictationDestination(string key)
             var left = text.DocumentRange.Clone();
             left.MoveEndpointByRange(TextPatternRangeEndpoint.End, selection[0], TextPatternRangeEndpoint.Start);
             if (left.GetText(32769) != before + previous) return false;
-            value.SetValue(before + next + after);
-            var caret = text.DocumentRange.Clone();
-            caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
-            caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character,
-                System.Globalization.StringInfo.ParseCombiningCharacters(before + next).Length);
-            caret.MoveEndpointByRange(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End);
-            caret.Select();
+            var prefix = before + next;
+            value.SetValue(prefix + after);
+            RestoreCaret(prefix);
             return true;
+        }
+
+        private void RestoreCaret(string prefix)
+        {
+            try
+            {
+                var document = text.DocumentRange;
+                var caret = document.Clone();
+                caret.MoveEndpointByRange(TextPatternRangeEndpoint.End, caret, TextPatternRangeEndpoint.Start);
+                caret.MoveEndpointByUnit(TextPatternRangeEndpoint.End, TextUnit.Character,
+                    System.Globalization.StringInfo.ParseCombiningCharacters(prefix).Length);
+
+                // UI Automation providers can use different units for combining characters,
+                // line breaks and surrogate pairs. Verify the prefix before moving the caret.
+                if (caret.GetText(prefix.Length + 1) != prefix)
+                {
+                    var anchored = document.FindText(prefix, backward: false, ignoreCase: false);
+                    if (anchored is null || anchored.GetText(prefix.Length + 1) != prefix ||
+                        anchored.CompareEndpoints(TextPatternRangeEndpoint.Start, document, TextPatternRangeEndpoint.Start) != 0)
+                        return;
+                    caret = anchored;
+                }
+                caret.MoveEndpointByRange(TextPatternRangeEndpoint.Start, caret, TextPatternRangeEndpoint.End);
+                caret.Select();
+            }
+            catch (Exception error) when (Unavailable(error))
+            {
+                // The text is already committed. The next focus check will detect whether
+                // the caret can still be used for a correction.
+            }
         }
     }
 
     private sealed class ExcelCell(string key, IntPtr window, dynamic cell, string initial) : DictationDestination(key)
     {
-        public static ExcelCell? Capture(IntPtr window)
+        public static ExcelCell? Capture(IntPtr window, uint thread)
         {
-            var sheetWindow = IntPtr.Zero;
-            EnumChildWindows(window, (child, _) =>
-            {
-                if (ClassName(child) != "EXCEL7") return true;
-                sheetWindow = child;
-                return false;
-            }, IntPtr.Zero);
+            // XLMAIN also remains the foreground window while a formula bar, name box
+            // or tool pane has focus. Only bind a cell from the focused worksheet.
+            var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+            if (!GetGUIThreadInfo(thread, ref info) || info.Active != window ||
+                !IsChild(window, info.Focus) || ClassName(info.Focus) != "EXCEL7")
+                return null;
+
             var dispatch = new Guid("00020400-0000-0000-C000-000000000046");
-            if (sheetWindow == IntPtr.Zero ||
-                AccessibleObjectFromWindow(sheetWindow, 0xfffffff0, ref dispatch, out var native) != 0) return null;
+            if (AccessibleObjectFromWindow(info.Focus, 0xfffffff0, ref dispatch, out var native) != 0) return null;
             dynamic view = native;
             return BindExcelCell(window, (object?)view.ActiveCell) as ExcelCell;
         }
@@ -134,11 +159,19 @@ internal abstract class DictationDestination(string key)
         return name.ToString();
     }
 
-    private delegate bool EnumChild(IntPtr hwnd, IntPtr state);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public int CaretLeft, CaretTop, CaretRight, CaretBottom;
+    }
+
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int count);
-    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChild callback, IntPtr state);
+    [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
         [MarshalAs(UnmanagedType.IDispatch)] out object result);
 }

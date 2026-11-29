@@ -165,11 +165,13 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
     private static string Join(IEnumerable<string> parts) =>
         System.Text.RegularExpressions.Regex.Replace(string.Join(" ", parts.Where(s => s.Length != 0)), @" *\r?\n *", "\r\n");
 
+    internal CancellationTokenRegistration CancelWith(CancellationToken token) => token.Register(cancel.Cancel);
+
     public async Task<Dictation> FinishAsync(long end, CancellationToken token, Action<string>? progress = null)
     {
         try
         {
-            using var cancellation = token.Register(cancel.Cancel);
+            using var cancellation = CancelWith(token);
             if (current is not null) { current.End = end; current.Closed = true; }
             await job;
             if (failure is null) await PumpAsync(final: true, progress);

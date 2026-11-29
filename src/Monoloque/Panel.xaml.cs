@@ -191,7 +191,7 @@ public partial class Panel : Window
                         ShowHistory();
                     else if (id == Hotkeys.Record)
                     {
-                        if (CanStart || phase is Phase.Recording or Phase.Failed)
+                        if (!prompting && !closing && (CanStart || phase is Phase.Recording or Phase.Failed))
                         {
                             ShowPanel();
                             await RecordOrStopAsync();
@@ -224,7 +224,7 @@ public partial class Panel : Window
 
     private async Task RecordOrStopAsync()
     {
-        if (settingsOpen)
+        if (settingsOpen || prompting || closing)
             return;
         if (phase == Phase.Failed && draft is { } pending)
         {
@@ -278,7 +278,7 @@ public partial class Panel : Window
         if (!await CheckModelsAsync(next, interactive) || !CanStart || !AllowMicrophone(interactive))
             return false;
 
-        if (interactive && !instantMode)
+        if (interactive && next.IsInstant == false)
             AskAboutAutoCopy();
         if (!CanStart)
             return false;
@@ -289,14 +289,14 @@ public partial class Panel : Window
             CleanScreenshots();
             store.SaveDraft(next);
             input = new MicrophoneCapture(preferences.Microphone, store.AudioPath(next));
-            if (instantMode)
+            if (next.IsInstant == true)
                 instant = new InstantDictation(local, store, next, preferences, input.BytesPerSecond,
                     message => { detail = message; RenderDetails(); }, lifetime.Token);
             input.Start();
             microphone = input;
             draft = next;
             phase = Phase.Recording;
-            detail = instantMode ? T.Get("LiveTarget") : "";
+            detail = next.IsInstant == true ? T.Get("LiveTarget") : "";
             statusOverride = null;
             elapsed.Restart();
             timer.Start();
@@ -382,6 +382,7 @@ public partial class Panel : Window
         PersonalStyle = writingAction is null ? "" : preferences.PersonalStyle,
         Language = preferences.Language,
         MediumSpeech = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi,
+        IsInstant = instantMode,
         TargetLanguage = instantMode || skipTranslation ? "" : preferences.TargetLanguage,
         IncludeContext = !skipContext && preferences.Context.Length > 0,
         IncludeClipboard = preferences.IncludeClipboard
@@ -412,30 +413,13 @@ public partial class Panel : Window
     private Task StopAsync(bool interrupted = false) =>
         stopping is { IsCompleted: false } ? stopping : stopping = FinishRecordingAsync(interrupted);
 
-    private async Task FinishRecordingAsync(bool interrupted)
+    private Task FinishRecordingAsync(bool interrupted)
     {
-        if (phase != Phase.Recording || microphone is null)
-            return;
+        if (phase != Phase.Recording || microphone is not { } capture)
+            return Task.CompletedTask;
 
-        phase = Phase.Busy;
         EndRecordingListeners();
-        Render();
-        try
-        {
-            var capture = microphone;
-            await EndMicrophoneAsync();
-            if (interrupted)
-                throw new IOException(T.Get("MicError"));
-            await WaitForAttachmentsAsync();
-            if (!closing) await ProcessDraftAsync(capture.BytesWritten);
-        }
-        catch (Exception error)
-        {
-            await AbortInstantAsync();
-            phase = Phase.Failed;
-            detail = interrupted ? T.Get("MicError") : error.Message;
-            Render();
-        }
+        return ProcessDraftAsync(capture, interrupted);
     }
 
     private async Task AbortInstantAsync()
@@ -477,27 +461,32 @@ public partial class Panel : Window
         screenshotsWatcher = null;
     }
 
-    private async Task ProcessDraftAsync(long capturedBytes = 0)
+    private async Task ProcessDraftAsync(MicrophoneCapture? capture = null, bool interrupted = false)
     {
         if (closing || draft is not { } pending)
             return;
 
         try
         {
-            phase = Phase.Busy;
-            await WaitForAttachmentsAsync();
-            if (closing)
-                return;
-            store.SaveDraft(pending);
             await RunWorkAsync(async (progress, token) =>
             {
                 var live = instant;
+                using (live?.CancelWith(token) ?? default(CancellationTokenRegistration))
+                {
+                    if (capture is not null)
+                        await EndMicrophoneAsync();
+                    if (interrupted)
+                        throw new IOException(T.Get("MicError"));
+                    await WaitForAttachmentsAsync();
+                    token.ThrowIfCancellationRequested();
+                    store.SaveDraft(pending);
+                }
                 instant = null;
                 Dictation result;
                 try
                 {
                     result = live is not null
-                        ? await live.FinishAsync(capturedBytes, token, progress)
+                        ? await live.FinishAsync(capture!.BytesWritten, token, progress)
                         : await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token);
                 }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
@@ -515,7 +504,7 @@ public partial class Panel : Window
                 phase = Phase.Ready;
                 detail = result.Notice ?? result.Engine;
                 Render();
-                if (live is null && preferences.AutoCopy == "allow")
+                if (pending.IsInstant == false && preferences.AutoCopy == "allow")
                     await CopyResultAsync(result);
             });
         }
@@ -523,7 +512,8 @@ public partial class Panel : Window
         {
             await AbortInstantAsync();
             phase = Phase.Failed;
-            detail = error is OperationCanceledException ? T.Get("Recovery") : error.Message;
+            detail = interrupted ? T.Get("MicError") :
+                error is OperationCanceledException ? T.Get("Recovery") : error.Message;
             Render();
         }
     }
@@ -684,7 +674,7 @@ public partial class Panel : Window
                 captured = await SaveScreenshotAsync(pending, image);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
-                System.ComponentModel.Win32Exception or ExternalException)
+                System.ComponentModel.Win32Exception or ExternalException or System.Security.Cryptography.CryptographicException)
             {
                 detail = T.Get("ShotError");
                 RenderDetails();
@@ -740,7 +730,8 @@ public partial class Panel : Window
                 return true;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ExternalException or
-                InvalidOperationException or NotSupportedException or ArgumentException or InvalidDataException)
+                InvalidOperationException or NotSupportedException or ArgumentException or InvalidDataException or
+                System.Security.Cryptography.CryptographicException)
             {
                 if (created is not null)
                 {
@@ -1057,6 +1048,7 @@ public partial class Panel : Window
             Action = defaults.Action,
             PersonalStyle = defaults.PersonalStyle,
             ImportedFile = path,
+            IsInstant = false,
             MediumSpeech = defaults.MediumSpeech,
             Language = defaults.Language,
             TargetLanguage = defaults.TargetLanguage,
@@ -1278,16 +1270,30 @@ public partial class Panel : Window
     private void ApplyPreferences(Preferences value)
     {
         var previous = preferences;
-        hotkeys!.Update(value.RecordShortcut, value.ScreenshotShortcut, value.HistoryShortcut);
+        hotkeys!.Update(value.RecordShortcut, value.ScreenshotShortcut, value.HistoryShortcut,
+            (previous.RecordShortcut, previous.ScreenshotShortcut, previous.HistoryShortcut));
+        var loginUpdated = false;
         try
         {
             if (value.LaunchAtLogin != previous.LaunchAtLogin)
+            {
                 Desktop.LaunchAtLogin(value.LaunchAtLogin);
+                loginUpdated = true;
+            }
             store.SavePreferences(value);
         }
         catch
         {
-            hotkeys.RegisterAvailable(previous.RecordShortcut, previous.ScreenshotShortcut, previous.HistoryShortcut);
+            // Leave capture fields usable while the settings dialog remains open.
+            hotkeys.Dispose();
+            if (loginUpdated)
+            {
+                try { Desktop.LaunchAtLogin(previous.LaunchAtLogin); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    // Keep the original save failure visible.
+                }
+            }
             throw;
         }
 

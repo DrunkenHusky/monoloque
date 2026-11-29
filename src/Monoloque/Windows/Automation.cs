@@ -59,7 +59,14 @@ internal static class Automation
                     if (command is not ("show" or "start" or "stop" or "screenshot" or "send"))
                         continue;
                     ioTimeout.CancelAfter(Timeout.InfiniteTimeSpan);
-                    var reply = await handle(command).ConfigureAwait(false);
+                    AutomationReply reply;
+                    try { reply = await handle(command).ConfigureAwait(false); }
+                    catch (Exception error) when (!token.IsCancellationRequested && error is
+                        InvalidOperationException or IOException or UnauthorizedAccessException or
+                        System.ComponentModel.Win32Exception or OperationCanceledException)
+                    {
+                        reply = new(false, Core.T.Get("AutomationFailed"));
+                    }
                     ioTimeout.CancelAfter(TimeSpan.FromSeconds(10));
                     await JsonSerializer.SerializeAsync(server, reply, JsonOptions, ioTimeout.Token).ConfigureAwait(false);
                     await server.WriteAsync(Newline, ioTimeout.Token).ConfigureAwait(false);

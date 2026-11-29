@@ -1,6 +1,8 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net.Http;
 using System.Text;
+using Microsoft.AI.Foundry.Local;
 using Monoloque.Core;
 
 namespace Monoloque.Windows;
@@ -47,12 +49,41 @@ internal static class ModelSetup
 
             var medium = args[0].EndsWith("-medium", StringComparison.Ordinal);
             var translation = !args[0].StartsWith("--prepare-speech", StringComparison.Ordinal);
-            if (args is ["--prepare-ryzen"] || RyzenSpeech.IsRyzenAi)
-                await RyzenModelSetup.PrepareAsync(root, medium, translation, Report, CancellationToken.None);
-            if (args is ["--prepare-ryzen"])
+            var nativeOnly = args is ["--prepare-ryzen"];
+            var nativePrepared = false;
+            if (nativeOnly || RyzenSpeech.IsRyzenAi)
+            {
+                try
+                {
+                    await RyzenModelSetup.PrepareAsync(root, medium, translation, Report, CancellationToken.None);
+                    nativePrepared = true;
+                }
+                catch (Exception error) when (!nativeOnly && !medium &&
+                    error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
+                {
+                    // The standard Foundry setup can still prepare a usable model.
+                }
+            }
+            if (nativeOnly)
                 return 0;
-            var label = await local.PrepareAsync(translation, Report, CancellationToken.None);
-            Console.WriteLine(ReadyPrefix + SafeLine(RyzenSpeech.IsRyzenAi ? "AMD Whisper · " + label : label));
+
+            string label;
+            try
+            {
+                label = await local.PrepareAsync(translation, Report, CancellationToken.None);
+                if (nativePrepared)
+                    label = "AMD Whisper · " + label;
+            }
+            catch (Exception error) when (nativePrepared &&
+                error is FoundryLocalException or HttpRequestException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            {
+                // A failed Foundry backup does not invalidate a complete, protected native installation.
+                if (!new RyzenSpeech(root, medium).HasProtectedWorker() ||
+                    translation && (!VulkanTranslation.Installed(root) || !OfflinePolicy.IsProtected(VulkanTranslation.Worker)))
+                    throw;
+                label = translation ? "AMD Whisper · Qwen / Vulkan" : "AMD Whisper";
+            }
+            Console.WriteLine(ReadyPrefix + SafeLine(label));
             return 0;
         }
         catch (Exception)

@@ -111,6 +111,15 @@ jobs:
       - name: Install and exercise the published app on Windows
         shell: pwsh
         run: |
+          function Assert-ProtectedExecutable([string] $program) {
+            $rules = @(Get-NetFirewallRule -DisplayName "Monoloque Offline ($program)" -PolicyStore ActiveStore)
+            if ($rules.Count -ne 1 -or $rules[0].Enabled -ne 'True' -or $rules[0].Action -ne 'Block' -or
+                $rules[0].Direction -ne 'Outbound' -or
+                ($rules[0].Profile -ne 'Any' -and (([int]$rules[0].Profile -band 7) -ne 7)) -or
+                ($rules[0] | Get-NetFirewallApplicationFilter).Program -ne $program) {
+              throw "Missing active outbound protection for $program"
+            }
+          }
           if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne $env:ARCH) {
             throw "Expected a native $env:ARCH Windows runner"
           }
@@ -120,16 +129,12 @@ jobs:
           $setup = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
           if ($setup.ExitCode) { throw "Monoloque installation failed ($($setup.ExitCode))" }
           $binary = Join-Path $dir 'Monoloque.exe'
-          $rule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -PolicyStore ActiveStore
-          if (@($rule).Count -ne 1 -or $rule.Action -ne 'Block' -or $rule.Direction -ne 'Outbound') {
-            throw 'Installer did not create the expected outbound firewall rule'
-          }
+          Assert-ProtectedExecutable $binary
           if ($env:ARCH -eq 'x64') {
             foreach ($backend in 'npu', 'vulkan', 'translation') {
               $name = if ($backend -eq 'translation') { 'llama-completion.exe' } else { 'whisper-cli.exe' }
               $worker = Join-Path $dir "engines\$backend\$name"
-              $workerRule = Get-NetFirewallRule -DisplayName "Monoloque Offline ($worker)"
-              if ($workerRule.Action -ne 'Block' -or $workerRule.Direction -ne 'Outbound') { throw "Missing protection for $backend" }
+              Assert-ProtectedExecutable $worker
               & $worker --help
               if ($LASTEXITCODE) { throw "$backend runtime failed to start" }
             }
@@ -138,8 +143,8 @@ jobs:
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode -ne 1) { throw 'App failed to reject missing outbound protection' }
           $repair = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
-          $rules = @(Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -PolicyStore ActiveStore)
-          if ($repair.ExitCode -or $rules.Count -ne 1) { throw 'Installer failed to repair the original application rule' }
+          if ($repair.ExitCode) { throw 'Installer failed to repair the original application rule' }
+          Assert-ProtectedExecutable $binary
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode) { throw 'App failed to recognize its installed firewall rule' }
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-smoke.txt'
