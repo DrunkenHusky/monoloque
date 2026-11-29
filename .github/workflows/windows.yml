@@ -166,10 +166,13 @@ jobs:
           if ($prepare.ExitCode) { throw "Model provisioning failed ($($prepare.ExitCode))" }
           $question = (Resolve-Path ".github/fixtures/diktatfrage.wav").Path
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-models.txt'
+          $nativeLog = Join-Path $env:RUNNER_TEMP 'monoloque-models-stderr.txt'
           $started = Get-Date
-          $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"", "`"$question`"") -Wait -PassThru
+          $test = Start-Process $app -ArgumentList @('--model-test', "`"$report`"", "`"$sample`"", "`"$modelRoot`"", "`"$question`"") `
+            -RedirectStandardError $nativeLog -Wait -PassThru
           if (Test-Path $report) { Get-Content $report }
           if ($test.ExitCode -or !(Test-Path $report)) {
+            if (Test-Path $nativeLog) { Get-Content $nativeLog -Tail 40 }
             Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1026; StartTime=$started} -ErrorAction SilentlyContinue |
               Where-Object { $_.Message -match 'Monoloque\.exe' } | Select-Object -First 4 | Format-List Id,Message
             throw "Offline model test failed ($($test.ExitCode))"
