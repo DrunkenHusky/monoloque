@@ -64,6 +64,9 @@ internal static class ModelSetup
     private static string SafeLine(string value) =>
         new(value.Take(MaxLineLength - ProgressPrefix.Length).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
+    internal static (bool Medium, bool Text) RequiredModels(Draft selected, Draft? recovery) =>
+        (selected.MediumSpeech || recovery?.MediumSpeech == true, selected.NeedsTextModel || recovery?.NeedsTextModel == true);
+
     public static async Task<string> PrepareAsync(bool medium, bool translation, Action<string> progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();

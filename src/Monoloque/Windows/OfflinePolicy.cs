@@ -12,17 +12,21 @@ internal static class OfflinePolicy
 
     public static void RequireProtection(string? program = null)
     {
+        if (!IsProtected(program))
+            throw new InvalidOperationException(T.Get("FirewallRequired"));
+    }
+
+    internal static bool IsProtected(string? program = null)
+    {
         try
         {
-            if ((program ?? Environment.ProcessPath) is { } executable && HasOutboundBlock(executable))
-                return;
+            return (program ?? Environment.ProcessPath) is { } executable && HasOutboundBlock(executable);
         }
         catch (Exception error) when (error is COMException or TargetInvocationException or
             UnauthorizedAccessException or MissingMemberException or InvalidCastException)
         {
-            // Missing rules, policies and inaccessible services all fail closed.
+            return false;
         }
-        throw new InvalidOperationException(T.Get("FirewallRequired"));
     }
 
     private static bool HasOutboundBlock(string executable)

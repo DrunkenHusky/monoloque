@@ -172,12 +172,9 @@ public partial class Panel : Window
 
     private void ApplyHotkeysAtLaunch()
     {
-        try { hotkeys!.Update(preferences.RecordShortcut, preferences.ScreenshotShortcut, preferences.HistoryShortcut); }
-        catch (Exception error) when (error is FormatException or System.ComponentModel.Win32Exception)
-        {
-            if (phase != Phase.Failed)
-                detail = error.Message;
-        }
+        var unavailable = hotkeys!.RegisterAvailable(preferences.RecordShortcut, preferences.ScreenshotShortcut, preferences.HistoryShortcut);
+        if (phase != Phase.Failed && unavailable.Count > 0)
+            detail = T.Format("HotkeysUnavailable", string.Join(", ", unavailable));
     }
 
     private IntPtr WindowMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -251,7 +248,7 @@ public partial class Panel : Window
                 progress(T.Get("CheckingModels"));
                 var canToggle = !instantMode && !string.IsNullOrEmpty(preferences.TargetLanguage) &&
                     !Core.Language.Matches(next.Language, preferences.TargetLanguage);
-                var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.Action is not null || next.NeedsTranslation || canToggle,
+                var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.NeedsTextModel || canToggle,
                     preferences.AllowCpuTranslation, token, next.Language.Length == 0), token);
                 token.ThrowIfCancellationRequested();
                 translationInstalled = installed.Translation;
@@ -396,13 +393,7 @@ public partial class Panel : Window
         catch (Exception) { /* StopAsync reports a requested stop; here we handle device loss. */ }
         if (closing || phase != Phase.Recording || microphone != input)
             return;
-        phase = Phase.Failed;
-        EndRecordingListeners();
-        microphone = null;
-        input.Dispose();
-        await AbortInstantAsync();
-        detail = T.Get("MicError");
-        Render();
+        await StopAsync(interrupted: true);
     }
 
     private void Tick(object? sender, EventArgs e)
@@ -418,9 +409,10 @@ public partial class Panel : Window
             _ = StopAsync();
     }
 
-    private Task StopAsync() => stopping is { IsCompleted: false } ? stopping : stopping = FinishRecordingAsync();
+    private Task StopAsync(bool interrupted = false) =>
+        stopping is { IsCompleted: false } ? stopping : stopping = FinishRecordingAsync(interrupted);
 
-    private async Task FinishRecordingAsync()
+    private async Task FinishRecordingAsync(bool interrupted)
     {
         if (phase != Phase.Recording || microphone is null)
             return;
@@ -432,17 +424,16 @@ public partial class Panel : Window
         {
             var capture = microphone;
             await EndMicrophoneAsync();
+            if (interrupted)
+                throw new IOException(T.Get("MicError"));
             await WaitForAttachmentsAsync();
-            var live = instant;
-            instant = null;
-            var result = live is null ? null : await live.FinishAsync(capture.BytesWritten);
-            if (!closing) await ProcessDraftAsync(result);
+            if (!closing) await ProcessDraftAsync(capture.BytesWritten);
         }
         catch (Exception error)
         {
             await AbortInstantAsync();
             phase = Phase.Failed;
-            detail = error.Message;
+            detail = interrupted ? T.Get("MicError") : error.Message;
             Render();
         }
     }
@@ -464,6 +455,18 @@ public partial class Panel : Window
         finally { input.Dispose(); }
     }
 
+    private async Task AbandonCaptureAsync()
+    {
+        // Stop accepting audio immediately. Live inference may take time to cancel.
+        var microphoneStop = EndMicrophoneAsync();
+        try { await AbortInstantAsync(); }
+        finally
+        {
+            try { await microphoneStop; }
+            catch (Exception) { /* The remaining recording can still be retried or removed. */ }
+        }
+    }
+
     private void EndRecordingListeners()
     {
         elapsed.Stop();
@@ -474,7 +477,7 @@ public partial class Panel : Window
         screenshotsWatcher = null;
     }
 
-    private async Task ProcessDraftAsync(Dictation? liveResult = null)
+    private async Task ProcessDraftAsync(long capturedBytes = 0)
     {
         if (closing || draft is not { } pending)
             return;
@@ -488,10 +491,18 @@ public partial class Panel : Window
             store.SaveDraft(pending);
             await RunWorkAsync(async (progress, token) =>
             {
+                var live = instant;
+                instant = null;
                 Dictation result;
-                try { result = liveResult ?? await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token); }
+                try
+                {
+                    result = live is not null
+                        ? await live.FinishAsync(capturedBytes, token, progress)
+                        : await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token);
+                }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
 
+                token.ThrowIfCancellationRequested();
                 store.Complete(pending);
                 draft = null;
                 skipContext = false;
@@ -504,12 +515,13 @@ public partial class Panel : Window
                 phase = Phase.Ready;
                 detail = result.Notice ?? result.Engine;
                 Render();
-                if (liveResult is null && preferences.AutoCopy == "allow")
+                if (live is null && preferences.AutoCopy == "allow")
                     await CopyResultAsync(result);
             });
         }
         catch (Exception error)
         {
+            await AbortInstantAsync();
             phase = Phase.Failed;
             detail = error is OperationCanceledException ? T.Get("Recovery") : error.Message;
             Render();
@@ -557,11 +569,10 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
-                var medium = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi;
-                var translation = writingAction is not null || !instantMode && preferences.TargetLanguage.Length > 0 && !Core.Language.Matches(preferences.Language, preferences.TargetLanguage);
-                var label = await ModelSetup.PrepareAsync(medium, translation, progress, token);
+                var (medium, text) = ModelSetup.RequiredModels(CreateDraft(), draft);
+                var label = await ModelSetup.PrepareAsync(medium && RyzenSpeech.IsRyzenAi, text, progress, token);
                 detail = RyzenSpeech.IsRyzenAi
-                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token, medium), token)
+                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token, draft?.MediumSpeech ?? preferences.MediumSpeech), token)
                     : T.Format("Prepared", label);
             });
         }
@@ -578,7 +589,10 @@ public partial class Panel : Window
 
     private async void DiscardClick(object sender, RoutedEventArgs e) => await DiscardAsync();
 
-    private async Task DiscardAsync()
+    private Task DiscardAsync() =>
+        stopping is { IsCompleted: false } ? stopping : stopping = DiscardCoreAsync();
+
+    private async Task DiscardCoreAsync()
     {
         if (draft is not { } pending || phase is not (Phase.Recording or Phase.Failed))
             return;
@@ -586,12 +600,10 @@ public partial class Panel : Window
         phase = Phase.Busy;
         EndRecordingListeners();
         Render();
-        await AbortInstantAsync();
-        try { await EndMicrophoneAsync(); }
-        catch (Exception) { }
-        await WaitForAttachmentsAsync();
         try
         {
+            await AbandonCaptureAsync();
+            await WaitForAttachmentsAsync();
             store.Discard(pending);
             draft = null;
             skipTranslation = false;
@@ -943,7 +955,7 @@ public partial class Panel : Window
     private void ToggleContext(object sender, RoutedEventArgs e)
     {
         if (phase == Phase.Recording && draft is { } pending)
-            pending.IncludeContext = !pending.IncludeContext;
+            SetDraftOptions(pending, !pending.IncludeContext, pending.TargetLanguage);
         else
             skipContext = !skipContext;
         Render();
@@ -960,11 +972,27 @@ public partial class Panel : Window
                 RenderDetails();
                 return;
             }
-            pending.TargetLanguage = pending.TargetLanguage.Length == 0 ? preferences.TargetLanguage : "";
+            SetDraftOptions(pending, pending.IncludeContext,
+                pending.TargetLanguage.Length == 0 ? preferences.TargetLanguage : "");
         }
         else
             skipTranslation = !skipTranslation;
         Render();
+    }
+
+    private void SetDraftOptions(Draft pending, bool includeContext, string targetLanguage)
+    {
+        var previousContext = pending.IncludeContext;
+        var previousLanguage = pending.TargetLanguage;
+        pending.IncludeContext = includeContext;
+        pending.TargetLanguage = targetLanguage;
+        try { store.SaveDraft(pending); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            pending.IncludeContext = previousContext;
+            pending.TargetLanguage = previousLanguage;
+            detail = T.Get("SaveDraftError");
+        }
     }
 
     private async void OpenFile(object sender, RoutedEventArgs e)
@@ -1259,7 +1287,7 @@ public partial class Panel : Window
         }
         catch
         {
-            hotkeys.Update(previous.RecordShortcut, previous.ScreenshotShortcut, previous.HistoryShortcut);
+            hotkeys.RegisterAvailable(previous.RecordShortcut, previous.ScreenshotShortcut, previous.HistoryShortcut);
             throw;
         }
 
@@ -1302,9 +1330,7 @@ public partial class Panel : Window
         if (stopping is { IsCompleted: false }) await stopping;
         if (phase == Phase.Recording)
             EndRecordingListeners();
-        await AbortInstantAsync();
-        try { await EndMicrophoneAsync(); }
-        catch (Exception) { }
+        await AbandonCaptureAsync();
         await WaitForAttachmentsAsync();
         await screenshotCleanup;
         if (work is not null)

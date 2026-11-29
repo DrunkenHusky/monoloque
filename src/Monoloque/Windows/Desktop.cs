@@ -33,7 +33,8 @@ internal static class Desktop
 
     public static void LaunchAtLogin(bool enabled)
     {
-        using var key = Registry.CurrentUser.OpenSubKey(LoginKey, writable: true);
+        using var key = enabled ? Registry.CurrentUser.CreateSubKey(LoginKey) :
+            Registry.CurrentUser.OpenSubKey(LoginKey, writable: true);
         if (enabled)
             key?.SetValue("Monoloque", $"\"{Environment.ProcessPath}\" --background");
         else
@@ -414,10 +415,39 @@ internal sealed class Hotkeys(IntPtr window) : IDisposable
         catch
         {
             Dispose();
-            RegisterAll(previous.Select(Parse).ToArray());
-            current = previous;
+            RegisterAvailable(previous[0], previous[1], previous[2]);
             throw;
         }
+    }
+
+    public IReadOnlyList<string> RegisterAvailable(string record, string screenshot, string history)
+    {
+        string[] choices = [record, screenshot, history];
+        if (choices.SequenceEqual(current))
+            return [];
+
+        Dispose();
+        var unavailable = new List<string>();
+        var registered = new HashSet<(uint Modifiers, uint Key)>();
+        for (var index = 0; index < choices.Length; index++)
+        {
+            try
+            {
+                var shortcut = Parse(choices[index]);
+                if (shortcut is { } combination && !registered.Add(combination))
+                {
+                    unavailable.Add(choices[index]);
+                    continue;
+                }
+                Register(index + Record, shortcut);
+                current[index] = choices[index];
+            }
+            catch (Exception error) when (error is FormatException or Win32Exception)
+            {
+                unavailable.Add(choices[index]);
+            }
+        }
+        return unavailable;
     }
 
     private void RegisterAll((uint Modifiers, uint Key)?[] shortcuts)

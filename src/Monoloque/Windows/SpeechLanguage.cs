@@ -10,8 +10,16 @@ internal static class SpeechLanguage
 {
     private static string Folder => Path.Combine(AppContext.BaseDirectory, "engines", "language");
     private static string Model => Path.Combine(Folder, "ggml-tiny-q5_1.bin");
+    private static readonly string[] Libraries = ["whisper.dll", "ggml-whisper.dll", "ggml-base-whisper.dll", "ggml-cpu-whisper.dll"];
+    // The ggml backend and its thread-local state outlive individual model contexts.
+    // Keep the native libraries loaded for the process lifetime and free the weights after each use.
+    private static readonly Lazy<IntPtr>[] Runtimes = RuntimeInformation.ProcessArchitecture == Architecture.X64
+        ? [new(() => LoadRuntime(Path.Combine(AppContext.BaseDirectory, "engines", "vulkan"))), new(() => LoadRuntime(Folder))]
+        : [new(() => LoadRuntime(Folder))];
+
     internal static bool Installed => LocalPath.IsLocal(Model) && new FileInfo(Model) is { Exists: true, Length: 32152673 } &&
-        File.Exists(Path.Combine(Folder, "whisper.dll"));
+        Libraries.Select(name => Path.Combine(Folder, name))
+            .All(file => LocalPath.IsLocal(file) && new FileInfo(file) is { Exists: true, Length: > 0 });
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr Open(byte[] model, nuint bytes);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Mel(IntPtr context, float[] samples, int count, int threads);
@@ -33,33 +41,36 @@ internal static class SpeechLanguage
             samples[i] = System.Buffers.Binary.BinaryPrimitives.ReadInt16LittleEndian(pcm.AsSpan(2 * i)) / 32768f;
         var weights = File.ReadAllBytes(Model);
         var threads = Math.Clamp(Environment.ProcessorCount / 2, 1, 4);
-        var folders = RuntimeInformation.ProcessArchitecture == Architecture.X64
-            ? new[] { Path.Combine(AppContext.BaseDirectory, "engines", "vulkan"), Folder } : [Folder];
-        foreach (var folder in folders)
+        foreach (var runtime in Runtimes)
         {
             token.ThrowIfCancellationRequested();
-            if (!NativeLibrary.TryLoad(Path.Combine(folder, "whisper.dll"), typeof(SpeechLanguage).Assembly,
-                DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32, out var library))
+            var library = runtime.Value;
+            if (library == IntPtr.Zero)
                 continue;
+
+            TFunction Export<TFunction>(string name) where TFunction : Delegate =>
+                Marshal.GetDelegateForFunctionPointer<TFunction>(NativeLibrary.GetExport(library, name));
+            var release = Export<Close>("whisper_free");
+            var context = Export<Open>("whisper_init_from_buffer")(weights, (nuint)weights.Length);
+            if (context == IntPtr.Zero) continue;
             try
             {
-                TFunction Export<TFunction>(string name) where TFunction : Delegate =>
-                    Marshal.GetDelegateForFunctionPointer<TFunction>(NativeLibrary.GetExport(library, name));
-                var release = Export<Close>("whisper_free");
-                var context = Export<Open>("whisper_init_from_buffer")(weights, (nuint)weights.Length);
-                if (context == IntPtr.Zero) continue;
-                try
-                {
-                    if (Export<Mel>("whisper_pcm_to_mel")(context, samples, samples.Length, threads) != 0) continue;
-                    token.ThrowIfCancellationRequested();
-                    int id = Export<Identify>("whisper_lang_auto_detect")(context, 0, threads, IntPtr.Zero);
-                    if (id >= 0 && Marshal.PtrToStringUTF8(Export<Code>("whisper_lang_str")(id)) is { Length: > 0 } code)
-                        return code;
-                }
-                finally { release(context); }
+                if (Export<Mel>("whisper_pcm_to_mel")(context, samples, samples.Length, threads) != 0) continue;
+                token.ThrowIfCancellationRequested();
+                int id = Export<Identify>("whisper_lang_auto_detect")(context, 0, threads, IntPtr.Zero);
+                if (id >= 0 && Marshal.PtrToStringUTF8(Export<Code>("whisper_lang_str")(id)) is { Length: > 0 } code)
+                    return code;
             }
-            finally { NativeLibrary.Free(library); }
+            finally { release(context); }
         }
         throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
+    }
+
+    private static IntPtr LoadRuntime(string folder)
+    {
+        var dll = Path.Combine(folder, "whisper.dll");
+        return LocalPath.IsLocal(dll) && NativeLibrary.TryLoad(dll, typeof(SpeechLanguage).Assembly,
+            DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32, out var library)
+            ? library : IntPtr.Zero;
     }
 }

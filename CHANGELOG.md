@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.4.1
+
+- Das Sofort-Diktat beendet den Mikrofonzugriff beim Verwerfen sofort. Die abschließende Verarbeitung lässt sich abbrechen und aus der gespeicherten Aufnahme erneut starten.
+- Beim Zurückwechseln in eine unveränderte Excel-Zelle ergänzt Monoloque auch später erkannte Abschnitte. Der Verlauf behält die Reihenfolge des gesprochenen Texts bei.
+- Die Modellvorbereitung berücksichtigt gespeicherte Diktate. Übernommener Kontext und Zielsprache bleiben auch bei einer Wiederherstellung so eingestellt, wie sie für die Aufnahme ausgewählt wurden.
+- Die App prüft die lokalen Modelldateien vor dem Laden. Beim Ausfall eines AMD-Beschleunigers versucht sie die nächste lokal eingerichtete und geschützte Variante.
+- Ein belegtes Tastenkürzel lässt die übrigen Kürzel verfügbar. Aus reinen Fülllauten entsteht kein Diktat aus Satzzeichen.
+
 ## 0.4.0
 
 - Das 252 Anzeigeeinheiten breite Panel nutzt Windows-11-Steuerelemente, ein Mikrofonsymbol mit Tastaturhinweis und ein Stoppsymbol während der Aufnahme.

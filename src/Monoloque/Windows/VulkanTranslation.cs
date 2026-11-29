@@ -22,12 +22,14 @@ internal sealed partial class VulkanTranslation
             LocalPath.IsLocal(Worker) && File.Exists(Worker) &&
             new[] { "llama-completion-impl.dll", "llama-common.dll", "llama.dll", "ggml.dll", "ggml-base.dll",
                 "ggml-cpu-x64.dll", "ggml-vulkan.dll", "libomp.dll" }
-                .All(name => File.Exists(Path.Combine(Path.GetDirectoryName(Worker)!, name)));
+                .Select(name => Path.Combine(Path.GetDirectoryName(Worker)!, name))
+                .All(file => LocalPath.IsLocal(file) && new FileInfo(file) is { Exists: true, Length: > 0 });
     }
 
     // Send the prompt through a per-user pipe. Only the launched process receives the transcript.
     internal static async Task<string> GenerateAsync(string root, string instruction, string transcript, CancellationToken token, bool writing)
     {
+        token.ThrowIfCancellationRequested();
         OfflinePolicy.RequireProtection(Worker);
         var name = "Monoloque-translation-" + Guid.NewGuid().ToString("N");
         using var pipe = new NamedPipeServerStream(name, PipeDirection.Out, 1, PipeTransmissionMode.Byte,

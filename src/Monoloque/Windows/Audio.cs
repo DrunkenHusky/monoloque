@@ -146,12 +146,15 @@ internal sealed class MicrophoneCapture : IDisposable
     public void Dispose()
     {
         // WasapiCapture joins its worker thread when it is disposed.
-        capture.Dispose();
-        lock (writeLock)
+        try { capture.Dispose(); }
+        finally
         {
-            disposed = true;
-            writer.Dispose();
-            device.Dispose();
+            lock (writeLock)
+            {
+                disposed = true;
+                try { writer.Dispose(); }
+                finally { device.Dispose(); }
+            }
         }
     }
 }
@@ -207,6 +210,7 @@ internal static class AudioFiles
     // Return null until the last encrypted WASAPI block has been flushed.
     internal static bool? WriteLiveWindow(string recording, long start, ref long end, bool closed, string destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using var reader = PrivateRecording.Open(recording);
         if (reader.Length < end)
         {
@@ -214,23 +218,35 @@ internal static class AudioFiles
             end = reader.Length;
         }
         reader.Position = start;
-        var count = checked((int)(end - start));
-        var samples = new byte[count];
-        reader.ReadExactly(samples);
-        using var raw = new RawSourceWaveStream(new MemoryStream(samples), reader.WaveFormat);
+        var window = new AudioWindow(reader, end - start);
         var format = new WaveFormat(16000, 16, 1);
-        using var converted = new MediaFoundationResampler(raw, format) { ResamplerQuality = 60 };
-        using var writer = new WaveFileWriter(destination, format);
+        using var converted = reader.WaveFormat.Equals(format) ? null :
+            new MediaFoundationResampler(window, format) { ResamplerQuality = 60 };
+        IWaveProvider audio = converted is null ? window : converted;
+        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        using var writer = new WaveFileWriter(output, format);
         var buffer = new byte[16384];
         var heard = false;
         int read;
-        while ((read = converted.Read(buffer, 0, buffer.Length)) > 0)
+        while ((read = audio.Read(buffer, 0, buffer.Length)) > 0)
         {
             token.ThrowIfCancellationRequested();
             heard |= HasSound(buffer.AsSpan(0, read));
             writer.Write(buffer, 0, read);
         }
         return heard;
+    }
+
+    private sealed class AudioWindow(WaveStream reader, long remaining) : IWaveProvider
+    {
+        public WaveFormat WaveFormat => reader.WaveFormat;
+
+        public int Read(byte[] buffer, int offset, int count)
+        {
+            int read = reader.Read(buffer, offset, (int)Math.Min(count, remaining));
+            remaining -= read;
+            return read;
+        }
     }
 
     private static WaveStream OpenMedia(FileStream source, string path)
