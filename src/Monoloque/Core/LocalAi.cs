@@ -107,7 +107,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         token.ThrowIfCancellationRequested();
         OfflinePolicy.RequireProtection();
         var native = CreateSpeechSession(medium);
-        var speech = native?.HasProtectedWorker() == true;
+        var nativeSpeech = native?.HasProtectedWorker() == true;
+        var speech = nativeSpeech;
         var translation = inspectTranslation && native is not null && VulkanTranslation.Installed(dataFolder) &&
             OfflinePolicy.IsProtected(VulkanTranslation.Worker);
         if (speech && (translation || !inspectTranslation)) return (true, translation);
@@ -115,24 +116,32 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         var cacheRoot = Path.Combine(dataFolder, "ai");
         if (!LocalPath.IsLocal(cacheRoot)) throw new IOException(T.Get("LocalDataRequired"));
         if (!Directory.Exists(cacheRoot)) return (speech, translation);
-        var manager = await InitializeAsync(provisioning: false, token);
-        var catalog = await manager.GetCatalogAsync(token);
-        foreach (var model in await catalog.GetCachedModelsAsync(token))
+        try
         {
-            token.ThrowIfCancellationRequested();
-            if ((model.Alias != SpeechModel || speech) && (model.Alias != TextModel || !inspectTranslation || translation))
-                continue;
-            if (medium && model.Alias == SpeechModel) continue;
-            if (model.Alias == TextModel && !allowCpuTranslation && !Accelerated(model))
-                continue;
-            if (await HasLocalModelAsync(model, token))
+            var manager = await InitializeAsync(provisioning: false, token);
+            var catalog = await manager.GetCatalogAsync(token);
+            foreach (var model in await catalog.GetCachedModelsAsync(token))
             {
-                if (model.Alias == SpeechModel) speech = true;
-                else translation = true;
+                token.ThrowIfCancellationRequested();
+                if ((model.Alias != SpeechModel || speech) && (model.Alias != TextModel || !inspectTranslation || translation))
+                    continue;
+                if (medium && model.Alias == SpeechModel) continue;
+                if (model.Alias == TextModel && !allowCpuTranslation && !Accelerated(model))
+                    continue;
+                if (await HasLocalModelAsync(model, token))
+                {
+                    if (model.Alias == SpeechModel) speech = true;
+                    else translation = true;
+                }
+                if (speech && (translation || !inspectTranslation)) break;
             }
-            if (speech && (translation || !inspectTranslation)) break;
         }
-        if (automaticLanguage && speech && !SpeechLanguage.Installed)
+        catch (FoundryLocalException) when (nativeSpeech && !token.IsCancellationRequested)
+        {
+            // Speech can still use the protected native worker even if Foundry text inventory fails.
+        }
+        token.ThrowIfCancellationRequested();
+        if (automaticLanguage && speech && !nativeSpeech && !SpeechLanguage.Installed)
             throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
         return (speech, translation);
     }

@@ -93,8 +93,10 @@ public partial class SettingsWindow : Window
             microphones = [new("", T.Get("DefaultMic"))];
         }
 
+        if (!microphones.Any(mic => mic.Id == selected))
+            microphones = [.. microphones, new(selected, T.Get("UnavailableMicrophone"))];
         MicrophoneBox.ItemsSource = microphones;
-        MicrophoneBox.SelectedValue = microphones.Any(mic => mic.Id == selected) ? selected : "";
+        MicrophoneBox.SelectedValue = selected;
     }
 
     private void RefreshMics(object sender, RoutedEventArgs e) => LoadMics(MicrophoneBox.SelectedValue as string ?? "");
@@ -201,7 +203,7 @@ public partial class SettingsWindow : Window
             DialogResult = true;
         }
         catch (Exception error) when (error is FormatException or System.ComponentModel.Win32Exception or
-            IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+            IOException or UnauthorizedAccessException or System.Security.SecurityException or System.Security.Cryptography.CryptographicException)
         {
             ErrorText.Text = error.Message;
         }

@@ -57,6 +57,8 @@ internal sealed class Draft
     public WritingAction? Action { get; init; }
     public string PersonalStyle { get; init; } = "";
     public bool MediumSpeech { get; init; }
+    // Older recordings did not store their mode. Treat that case as unknown on recovery.
+    public bool? IsInstant { get; init; }
     public string? ImportedFile { get; init; }
     public string Language { get; init; } = "";
     public string TargetLanguage { get; set; } = "";
@@ -139,28 +141,25 @@ internal sealed class DraftStore(string root)
         if (draft is null)
             return null;
         draft.Screenshots.RemoveAll(file => !LocalPath.IsLocal(file));
+        // An imported file may be temporarily unavailable. The pipeline checks
+        // its path again before reading any audio on retry.
         if (draft.ImportedFile is not null)
+            return draft;
+
+        try
         {
-            if (LocalPath.IsLocal(draft.ImportedFile))
-                return draft;
-        }
-        else
-        {
-            try
+            var path = RecordingInput(draft);
+            if (File.Exists(path))
             {
-                var path = RecordingInput(draft);
-                if (File.Exists(path))
-                {
-                    using var recording = PrivateRecording.Open(path);
-                    if (recording.Length > 0)
-                        return draft;
-                }
+                using var recording = PrivateRecording.Open(path);
+                if (recording.Length > 0)
+                    return draft;
             }
-            // A locked or damaged file leaves the UI available for retry and explicit discard.
-            catch (Exception e) when (e is IOException or CryptographicException or InvalidDataException or
-                UnauthorizedAccessException or FormatException)
-            { return draft; }
         }
+        // A locked or damaged file leaves the UI available for retry and explicit discard.
+        catch (Exception e) when (e is IOException or CryptographicException or InvalidDataException or
+            UnauthorizedAccessException or FormatException)
+        { return draft; }
         Discard(draft);
         return null;
     }

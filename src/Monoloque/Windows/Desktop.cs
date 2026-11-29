@@ -253,6 +253,8 @@ internal static class Desktop
     public static BitmapSource CaptureScreen()
     {
         var area = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+        if (!SupportedImageSize(area.Width, area.Height))
+            throw new IOException("Unsupported screenshot dimensions.");
         using var image = new Bitmap(area.Width, area.Height, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
         using (var graphics = Graphics.FromImage(image))
             graphics.CopyFromScreen(area.Location, System.Drawing.Point.Empty, area.Size, CopyPixelOperation.SourceCopy);
@@ -394,7 +396,8 @@ internal sealed class Hotkeys(IntPtr window) : IDisposable
     public const int History = 3;
     private string[] current = ["", "", ""];
 
-    public void Update(string record, string screenshot, string history)
+    public void Update(string record, string screenshot, string history,
+        (string Record, string Screenshot, string History)? saved = null)
     {
         string[] choices = [record, screenshot, history];
         if (choices.SequenceEqual(current))
@@ -405,12 +408,19 @@ internal sealed class Hotkeys(IntPtr window) : IDisposable
         if (configured.Distinct().Count() != configured.Length)
             throw new FormatException(Core.T.Get("IdenticalHotkeys"));
 
+        string[]? savedChoices = saved is { } settings ? [settings.Record, settings.Screenshot, settings.History] : null;
         var previous = current;
         Dispose();
         try
         {
-            RegisterAll(requested);
-            current = choices;
+            for (var index = 0; index < choices.Length; index++)
+            {
+                if (TryRegister(index + Record, requested[index]))
+                    current[index] = choices[index];
+                // An occupied, unchanged shortcut must not prevent saving other settings.
+                else if (choices[index] != savedChoices?[index])
+                    throw new Win32Exception(Core.T.Get("HotkeyUnavailable"));
+            }
         }
         catch
         {
@@ -439,22 +449,17 @@ internal sealed class Hotkeys(IntPtr window) : IDisposable
                     unavailable.Add(choices[index]);
                     continue;
                 }
-                Register(index + Record, shortcut);
-                current[index] = choices[index];
+                if (TryRegister(index + Record, shortcut))
+                    current[index] = choices[index];
+                else
+                    unavailable.Add(choices[index]);
             }
-            catch (Exception error) when (error is FormatException or Win32Exception)
+            catch (FormatException)
             {
                 unavailable.Add(choices[index]);
             }
         }
         return unavailable;
-    }
-
-    private void RegisterAll((uint Modifiers, uint Key)?[] shortcuts)
-    {
-        Register(Record, shortcuts[0]);
-        Register(Screenshot, shortcuts[1]);
-        Register(History, shortcuts[2]);
     }
 
     private static (uint Modifiers, uint Key)? Parse(string value)
@@ -488,11 +493,8 @@ internal sealed class Hotkeys(IntPtr window) : IDisposable
         return (modifiers | 0x4000, (uint)virtualKey);
     }
 
-    private void Register(int id, (uint Modifiers, uint Key)? combination)
-    {
-        if (combination is { } hotkey && !RegisterHotKey(window, id, hotkey.Modifiers, hotkey.Key))
-            throw new Win32Exception(Core.T.Get("HotkeyUnavailable"));
-    }
+    private bool TryRegister(int id, (uint Modifiers, uint Key)? combination) =>
+        combination is not { } hotkey || RegisterHotKey(window, id, hotkey.Modifiers, hotkey.Key);
 
     public void Dispose()
     {

@@ -181,7 +181,8 @@ var
 begin
   for I := 0 to {#LastRule} do begin
     CurrentRule := I;
-    if RemoveRuleOnFailure[I] then ConfigureRule('delete');
+    if RemoveRuleOnFailure[I] and not FileExists(AppPath) then
+      ConfigureRule('delete');
   end;
 end;
 
@@ -192,7 +193,8 @@ begin
   if CurUninstallStep <> usPostUninstall then Exit;
   for I := 0 to {#LastRule} do begin
     CurrentRule := I;
-    if HasRule(False) then
+    { A locked executable may still exist until Windows restarts. }
+    if not FileExists(AppPath) and HasRule(False) then
       if not ConfigureRule('delete') then
         SuppressibleMsgBox(CustomMessage('FirewallRemoveError'), mbInformation, MB_OK, IDOK);
   end;

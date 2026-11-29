@@ -20,7 +20,8 @@ internal static class SmokeTest
             OfflinePolicy.RequireProtection();
             var panel = new Panel(root, forTests: true);
             var defaults = new Preferences();
-            var settings = new SettingsWindow(defaults, _ => { });
+            var disconnectedMicrophone = Guid.NewGuid().ToString();
+            var settings = new SettingsWindow(defaults with { Microphone = disconnectedMicrophone }, _ => { });
             panel.Show();
             settings.Show();
             panel.UpdateLayout();
@@ -31,6 +32,8 @@ internal static class SmokeTest
             Check(panel.MainButton.Width == 32 && panel.MainButton.Content == panel.MainGlyph &&
                 System.Windows.Automation.AutomationProperties.GetName(panel.MainButton).Contains(defaults.RecordShortcut),
                 "Compact microphone button exposes its shortcut to assistive technology");
+            Check(Equals(settings.MicrophoneBox.SelectedValue, disconnectedMicrophone),
+                "An unplugged microphone remains selected in settings");
             var preflightFrame = new DispatcherFrame();
             var preflight = panel.Dispatcher.InvokeAsync(async () =>
             {
@@ -45,6 +48,7 @@ internal static class SmokeTest
             Dispatcher.PushFrame(preflightFrame);
             preflight.GetAwaiter().GetResult();
             VerifyClipboardPrivacy(panel, root);
+            VerifyHistorySelection();
             settings.Close();
             panel.Hide();
             Check(!defaults.AllowMicrophone && !defaults.AllowScreenshots && !defaults.IncludeClipboard &&
@@ -86,7 +90,7 @@ internal static class SmokeTest
                 !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(root, "preferences.json")))
                     .Contains(migrated.Context), "Protected preferences round trip");
 
-            var draft = new Draft { Language = "de", TargetLanguage = "fr", IncludeClipboard = true };
+            var draft = new Draft { Language = "de", TargetLanguage = "fr", IncludeClipboard = true, IsInstant = true };
             draft.CopiedItems.Add("in-memory-only");
             store.SaveDraft(draft);
             var format = new WaveFormat(48000, 16, 2);
@@ -99,7 +103,8 @@ internal static class SmokeTest
                 legacyWriter.Write(audio, 0, audio.Length);
 
             var recovered = store.LoadDraft();
-            Check(recovered?.Id == draft.Id && recovered.CopiedItems.Count == 0, "Record recovery and transient clipboard");
+            Check(recovered?.Id == draft.Id && recovered.IsInstant == true && recovered.CopiedItems.Count == 0,
+                "Recovery preserves the instant mode and excludes transient clipboard items");
             var pendingWriting = new Draft { MediumSpeech = true, Action = new() { Name = "Memo", Prompt = "Write a memo" } };
             Check(ModelSetup.RequiredModels(new(), pendingWriting) == (true, true) &&
                 ModelSetup.RequiredModels(new() { Language = "de", TargetLanguage = "de" }, null) == (false, false),
@@ -138,6 +143,20 @@ internal static class SmokeTest
             VerifyCellSwitchAndCorrection();
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
+            var sourceFolder = Directory.CreateDirectory(Path.Combine(root, "temporary-source"));
+            var sourcePath = Path.Combine(sourceFolder.FullName, "import.wav");
+            File.WriteAllBytes(sourcePath, [0]);
+            var pendingImport = new Draft { ImportedFile = sourcePath };
+            store.SaveDraft(pendingImport);
+            var previousSyncRoot = Environment.GetEnvironmentVariable("OneDriveConsumer");
+            try
+            {
+                Environment.SetEnvironmentVariable("OneDriveConsumer", sourceFolder.FullName);
+                Check(store.LoadDraft()?.Id == pendingImport.Id && !MediaImport.Accepts(sourcePath),
+                    "A now blocked source retains its import draft without opening the file");
+            }
+            finally { Environment.SetEnvironmentVariable("OneDriveConsumer", previousSyncRoot); }
+            store.Discard(pendingImport);
 
             var fluent = TextProcessing.RemoveHesitations("Ähh, wir sehen uns äh morgen, ähm ohne Eile.", "de");
             Check(fluent == "wir sehen uns morgen, ohne Eile.", "German hesitation removal");
@@ -376,7 +395,10 @@ internal static class SmokeTest
                     cancelled.ObserveTarget(0, Bind(a));
                     try
                     {
-                        await cancelled.FinishAsync(firstInput.Bytes.Length, new CancellationToken(canceled: true));
+                        using var cancelDuringStop = new CancellationTokenSource();
+                        using (cancelled.CancelWith(cancelDuringStop.Token))
+                            cancelDuringStop.Cancel();
+                        await cancelled.FinishAsync(firstInput.Bytes.Length, CancellationToken.None);
                         throw new InvalidOperationException("Cancelled live finalization returned a transcript");
                     }
                     catch (OperationCanceledException) { }
@@ -552,7 +574,7 @@ internal static class SmokeTest
         var oldSync = Environment.GetEnvironmentVariable("OneDriveConsumer");
         try
         {
-            Environment.SetEnvironmentVariable("OneDriveConsumer", root);
+            Environment.SetEnvironmentVariable("OneDriveConsumer", root.Replace('\\', '/'));
             Check(!LocalPath.IsLocal(Path.Combine(root, "nested", "capture.png")), "Synced folder refused");
         }
         finally { Environment.SetEnvironmentVariable("OneDriveConsumer", oldSync); }
@@ -571,6 +593,23 @@ internal static class SmokeTest
         var preview = (System.Windows.Controls.TextBox)panel.FindName("Preview");
         Check(preview.Text == AppPreviews.Examples[1].Text && Desktop.ClipboardSequence == sequence,
             "History navigation selects an entry without publishing it to the clipboard");
+    }
+
+    private static void VerifyHistorySelection()
+    {
+        var entries = AppPreviews.Examples;
+        var window = new HistoryWindow(entries, _ => Task.FromResult(true), () => { });
+        try
+        {
+            window.Entries.SelectedIndex = 1;
+            var newest = entries[0] with { Text = "Newly completed dictation" };
+            window.SetEntries([newest, .. entries]);
+            Check(window.Entries.SelectedIndex == 2, "New dictation preserves the selected history item");
+            window.SetEntries([newest, entries[0]]);
+            Check(window.Entries.SelectedIndex == -1 && !window.CopyButton.IsEnabled,
+                "Removing a selected history item does not select a different transcript for copying");
+        }
+        finally { window.Close(); }
     }
 
     private static void VerifyHotkeys()
@@ -598,6 +637,8 @@ internal static class SmokeTest
             catch (System.ComponentModel.Win32Exception) { }
             var unavailable = competing.RegisterAvailable("Ctrl+Alt+Shift+F21", "Ctrl+Alt+Shift+F24", "Ctrl+Alt+Shift+F20");
             Check(unavailable.SequenceEqual(["Ctrl+Alt+Shift+F21"]), "One occupied shortcut does not disable the others at launch");
+            competing.Update("Ctrl+Alt+Shift+F21", "Ctrl+Alt+Shift+F19", "Ctrl+Alt+Shift+F20",
+                ("Ctrl+Alt+Shift+F21", "Ctrl+Alt+Shift+F24", "Ctrl+Alt+Shift+F20"));
             keys.Update("", "", "");
             competing.Update("Ctrl+Alt+Shift+F21", "", "");
         }
@@ -616,6 +657,8 @@ internal static class SmokeTest
         var server = Automation.ServeAsync(command =>
         {
             Interlocked.Increment(ref calls);
+            if (command == "screenshot")
+                throw new InvalidOperationException("Simulated capture failure");
             return Task.FromResult(new AutomationReply(command == "start", command));
         }, stop.Token, pipeName);
         try
@@ -633,6 +676,10 @@ internal static class SmokeTest
             catch (IOException) { }
             var reply = await Automation.RequestAsync("start", pipeName).ConfigureAwait(false);
             Check(calls == 1 && reply is { Ok: true, Message: "start" }, "Local pipe recovers from invalid framing");
+            var failedAction = await Automation.RequestAsync("screenshot", pipeName).ConfigureAwait(false);
+            Check(failedAction is { Ok: false, Json: null }, "A failed action returns a failure reply");
+            reply = await Automation.RequestAsync("start", pipeName).ConfigureAwait(false);
+            Check(calls == 3 && reply.Ok, "A failed action leaves the local automation service available");
         }
         finally
         {

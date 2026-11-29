@@ -72,8 +72,9 @@ internal static class LocalPath
     private static IEnumerable<string> SyncRoots()
     {
         foreach (var name in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" })
-            if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } folder)
-                yield return folder;
+            if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } folder &&
+                NormalizeSyncRoot(folder) is { } root)
+                yield return root;
 
         const string key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager";
         using var registry = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
@@ -86,8 +87,14 @@ internal static class LocalPath
             if (folders is null)
                 continue;
             foreach (var id in folders.GetValueNames())
-                if (folders.GetValue(id) is string folder && folder.Length > 0)
-                    yield return folder;
+                if (folders.GetValue(id) is string folder && NormalizeSyncRoot(folder) is { } root)
+                    yield return root;
         }
+    }
+
+    private static string? NormalizeSyncRoot(string folder)
+    {
+        try { return Path.IsPathFullyQualified(folder) ? Path.GetFullPath(folder) : null; }
+        catch (Exception error) when (error is IOException or ArgumentException or NotSupportedException) { return null; }
     }
 }

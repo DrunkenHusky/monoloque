@@ -24,13 +24,15 @@ public partial class HistoryWindow : Window
 
     internal void SetEntries(IReadOnlyList<Dictation> items)
     {
-        Entries.ItemsSource = items.Select(item => new HistoryItem(
-            $"{item.CreatedAt.ToLocalTime():g}  ·  {item.Engine}", item.Text,
-            Core.Language.IsRightToLeft(item.Text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight)).ToArray();
+        var selected = (Entries.SelectedItem as HistoryItem)?.Result;
+        var firstEntry = Entries.Items.Count == 0 && items.Count > 0;
+        var rows = items.Select(item => new HistoryItem(item)).ToArray();
+        var selection = Array.FindIndex(rows, row => ReferenceEquals(row.Result, selected));
+        Entries.ItemsSource = rows;
         Description.Text = items.Count == 0 ? T.Get("HistoryEmpty") : T.Format("HistoryCount", items.Count);
-        Entries.SelectedIndex = items.Count > 0 ? 0 : -1;
+        Entries.SelectedIndex = firstEntry ? 0 : selection;
         ClearButton.IsEnabled = items.Count > 0;
-        CopyButton.IsEnabled = items.Count > 0;
+        CopyButton.IsEnabled = Entries.SelectedIndex >= 0;
     }
 
     private void KeepKeyboardActions(object sender, KeyEventArgs e)
@@ -63,5 +65,10 @@ public partial class HistoryWindow : Window
             Status.Text = Desktop.ClipboardError;
     }
 
-    private sealed record HistoryItem(string Caption, string Text, FlowDirection Direction);
+    private sealed record HistoryItem(Dictation Result)
+    {
+        public string Caption => $"{Result.CreatedAt.ToLocalTime():g}  ·  {Result.Engine}";
+        public string Text => Result.Text;
+        public FlowDirection Direction => Core.Language.IsRightToLeft(Text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+    }
 }

@@ -12,7 +12,7 @@ internal static class RyzenModelSetup
         var folder = RyzenSpeech.Cache(root);
         if (!LocalPath.IsLocal(folder)) throw new IOException(T.Get("LocalDataRequired"));
         Directory.CreateDirectory(folder);
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        using var client = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         await DownloadAsync(RyzenSpeech.Model,
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
             RyzenSpeech.ModelBytes, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb");
@@ -48,21 +48,25 @@ internal static class RyzenModelSetup
             }
             try
             {
-                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, token);
+                // A headers-only request must still time out while reading the response body.
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromMinutes(30));
+                var download = timeout.Token;
+                using var response = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, download);
                 response.EnsureSuccessStatusCode();
-                using var source = await response.Content.ReadAsStreamAsync(token);
+                using var source = await response.Content.ReadAsStreamAsync(download);
                 using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                 using (var output = File.Create(temporary))
                 {
                     var buffer = new byte[131072];
                     long total = 0;
                     int read;
-                    while ((read = await source.ReadAsync(buffer, token)) > 0)
+                    while ((read = await source.ReadAsync(buffer, download)) > 0)
                     {
                         total += read;
                         if (total > size) throw new InvalidDataException();
                         hash.AppendData(buffer, 0, read);
-                        await output.WriteAsync(buffer.AsMemory(0, read), token);
+                        await output.WriteAsync(buffer.AsMemory(0, read), download);
                         progress(T.Format("ProgressDownload", name, total * 100.0 / size));
                     }
                     if (total != size || Convert.ToHexStringLower(hash.GetHashAndReset()) != digest)
