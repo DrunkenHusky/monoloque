@@ -106,21 +106,10 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     {
         token.ThrowIfCancellationRequested();
         OfflinePolicy.RequireProtection();
-        bool speech = false, translation = false;
-        if (RyzenSpeech.IsRyzenAi)
-        {
-            var native = new RyzenSpeech(dataFolder, medium);
-            if ((native.InstalledWorker("npu") ?? native.InstalledWorker("vulkan")) is { } worker)
-            {
-                OfflinePolicy.RequireProtection(worker);
-                speech = true;
-            }
-        }
-        if (inspectTranslation && RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder))
-        {
-            OfflinePolicy.RequireProtection(VulkanTranslation.Worker);
-            translation = true;
-        }
+        var native = CreateSpeechSession(medium);
+        var speech = native?.HasProtectedWorker() == true;
+        var translation = inspectTranslation && native is not null && VulkanTranslation.Installed(dataFolder) &&
+            OfflinePolicy.IsProtected(VulkanTranslation.Worker);
         if (speech && (translation || !inspectTranslation)) return (true, translation);
 
         var cacheRoot = Path.Combine(dataFolder, "ai");
@@ -136,12 +125,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             if (medium && model.Alias == SpeechModel) continue;
             if (model.Alias == TextModel && !allowCpuTranslation && !Accelerated(model))
                 continue;
-            var path = await model.GetPathAsync(token);
-            if (LocalPath.IsLocal(path) && Directory.Exists(path) &&
-                Directory.EnumerateFiles(path, "*.onnx", new EnumerationOptions
-                {
-                    RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline
-                }).Any(file => new FileInfo(file).Length > 0))
+            if (await HasLocalModelAsync(model, token))
             {
                 if (model.Alias == SpeechModel) speech = true;
                 else translation = true;
@@ -151,6 +135,42 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         if (automaticLanguage && speech && !SpeechLanguage.Installed)
             throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
         return (speech, translation);
+    }
+
+    private static async Task<bool> HasLocalModelAsync(IModel model, CancellationToken token)
+    {
+        try { return HasLocalModelFiles(await model.GetPathAsync(token), token); }
+        catch (FoundryLocalException) when (!token.IsCancellationRequested) { return false; }
+    }
+
+    internal static bool HasLocalModelFiles(string path, CancellationToken token)
+    {
+        if (!LocalPath.IsLocal(path) || !Directory.Exists(path))
+            return false;
+
+        var directories = new Stack<string>();
+        directories.Push(path);
+        var hasWeights = false;
+        try
+        {
+            while (directories.TryPop(out var folder))
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var item in Directory.EnumerateFileSystemEntries(folder))
+                {
+                    var attributes = File.GetAttributes(item);
+                    if ((attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
+                        return false;
+                    if ((attributes & FileAttributes.Directory) != 0)
+                        directories.Push(item);
+                    else if (Path.GetExtension(item).Equals(".onnx", StringComparison.OrdinalIgnoreCase) &&
+                        new FileInfo(item).Length > 0)
+                        hasWeights = true;
+                }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        return hasWeights;
     }
 
     public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token, bool medium = false)
@@ -335,6 +355,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 .OrderBy(m => DeviceRank(m.Info.Runtime?.DeviceType)))
             {
                 token.ThrowIfCancellationRequested();
+                if (!await HasLocalModelAsync(model, token))
+                    continue;
                 try
                 {
                     progress(T.Format("ProgressLoad", Label(model)));

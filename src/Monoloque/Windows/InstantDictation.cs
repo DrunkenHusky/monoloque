@@ -9,7 +9,7 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
     private sealed class Visit(DictationDestination? target)
     {
         public DictationDestination? Target { get; } = target;
-        public List<string> Parts { get; } = [];
+        public List<Span> Parts { get; } = [];
         public string Inserted { get; set; } = "";
         public bool Blocked { get; set; }
     }
@@ -22,12 +22,13 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
         public bool Closed { get; set; }
         public string Language { get; set; } = "";
         public Visit Visit { get; } = visit;
-        public int Index { get; } = visit.Parts.Count;
+        public string Text { get; set; } = "";
     }
 
     private readonly CancellationTokenSource cancel = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
     private readonly RyzenSpeech? speechSession = ai.CreateSpeechSession(draft.MediumSpeech);
-    private readonly List<Visit> visits = [];
+    private readonly Dictionary<string, Visit> lastVisit = new(StringComparer.Ordinal);
+    private readonly List<Span> recordingOrder = [];
     private readonly Queue<Span> waiting = new();
     private readonly HashSet<string> engines = [];
     private Span? current;
@@ -43,16 +44,7 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
         if (current is null || Environment.TickCount64 - lastProbe >= 180)
         {
             lastProbe = Environment.TickCount64;
-            var destination = localSession ? DictationDestination.Capture() : null;
-            if (current is null || (current.Visit.Target is { } target
-                ? !target.Matches(destination, current.Visit.Inserted) : destination is not null) ||
-                (current.Visit.Blocked && destination is not null))
-            {
-                if (current is not null) { current.End = position; current.Closed = true; }
-                var visit = new Visit(destination);
-                visits.Add(visit);
-                Start(position, visit);
-            }
+            ObserveTarget(position, localSession ? DictationDestination.Capture() : null);
         }
         current!.End = position;
         if (position - current.Start >= 14L * rate)
@@ -63,11 +55,38 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
         if (job.IsCompleted) job = PumpAsync(final: false);
     }
 
+    internal void ObserveTarget(long position, DictationDestination? destination)
+    {
+        if (current is { } prior)
+        {
+            var visit = prior.Visit;
+            if (destination is null ? visit.Target is null : !visit.Blocked && visit.Target?.Matches(destination, visit.Inserted) == true)
+                return;
+            prior.End = position;
+            prior.Closed = true;
+        }
+
+        var next = new Visit(destination);
+        if (destination is not null)
+        {
+            // Reuse the insertion region when returning to an unchanged cell before
+            // its earlier audio has finished decoding. Keep history in capture order.
+            if (lastVisit.TryGetValue(destination.Key, out var previous) &&
+                !previous.Blocked && previous.Target!.Matches(destination, previous.Inserted))
+                next = previous;
+            else
+                lastVisit[destination.Key] = next;
+        }
+        Start(position, next);
+    }
+
     private void Start(long offset, Visit visit)
     {
-        current = new Span(offset, visit);
-        visit.Parts.Add("");
-        waiting.Enqueue(current);
+        var span = new Span(offset, visit);
+        current = span;
+        visit.Parts.Add(span);
+        recordingOrder.Add(span);
+        waiting.Enqueue(span);
     }
 
     private async Task PumpAsync(bool final)
@@ -99,10 +118,9 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
                     engines.Add(part.Engine);
                     if (decoded.End - piece.Start >= rate * 4L && part.Language.Length > 0)
                         piece.Language = part.Language;
-                    var formatted = TextProcessing.FormatDictation(part.Text, Language.Normalize(part.Language),
+                    piece.Text = TextProcessing.FormatDictation(part.Text, Language.Normalize(part.Language),
                         preferences.Polish, preferences.SpokenBreaks);
-                    visit.Parts[piece.Index] = formatted;
-                    var text = Join(visit.Parts);
+                    var text = Join(visit.Parts.Select(span => span.Text));
                     if (text != visit.Inserted && !visit.Blocked)
                     {
                         try
@@ -144,15 +162,17 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
     private static string Join(IEnumerable<string> parts) =>
         System.Text.RegularExpressions.Regex.Replace(string.Join(" ", parts.Where(s => s.Length != 0)), @" *\r?\n *", "\r\n");
 
-    public async Task<Dictation> FinishAsync(long end)
+    public async Task<Dictation> FinishAsync(long end, CancellationToken token)
     {
         try
         {
+            using var cancellation = token.Register(cancel.Cancel);
             if (current is not null) { current.End = end; current.Closed = true; }
             await job;
             if (failure is null) await PumpAsync(final: true);
+            cancel.Token.ThrowIfCancellationRequested();
             if (failure is not null) throw new InvalidOperationException(failure.Message, failure);
-            var text = Join(visits.Select(v => Join(v.Parts)));
+            var text = Join(recordingOrder.Select(span => span.Text));
             if (string.IsNullOrWhiteSpace(text)) throw new InvalidDataException(T.Get("NoSpeech"));
             return new(text, draft.IncludeContext ? preferences.Context : "", draft.IncludeClipboard ? draft.CopiedItems.ToArray() : [],
                 draft.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray(), preferences.ScreenshotNote,
@@ -170,8 +190,11 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
 
     private async Task CleanAsync()
     {
-        await ai.ReleaseModelsAsync(CancellationToken.None);
-        DraftStore.TryDeleteWork(store.WorkPath(draft));
-        cancel.Dispose();
+        try { await ai.ReleaseModelsAsync(CancellationToken.None); }
+        finally
+        {
+            cancel.Dispose();
+            DraftStore.TryDeleteWork(store.WorkPath(draft));
+        }
     }
 }

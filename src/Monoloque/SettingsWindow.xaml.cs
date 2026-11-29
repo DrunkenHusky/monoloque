@@ -201,7 +201,7 @@ public partial class SettingsWindow : Window
             DialogResult = true;
         }
         catch (Exception error) when (error is FormatException or System.ComponentModel.Win32Exception or
-            IOException or UnauthorizedAccessException)
+            IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
         {
             ErrorText.Text = error.Message;
         }

@@ -100,6 +100,11 @@ internal static class SmokeTest
 
             var recovered = store.LoadDraft();
             Check(recovered?.Id == draft.Id && recovered.CopiedItems.Count == 0, "Record recovery and transient clipboard");
+            var pendingWriting = new Draft { MediumSpeech = true, Action = new() { Name = "Memo", Prompt = "Write a memo" } };
+            Check(ModelSetup.RequiredModels(new(), pendingWriting) == (true, true) &&
+                ModelSetup.RequiredModels(new() { Language = "de", TargetLanguage = "de" }, null) == (false, false),
+                "Setup covers the saved draft after a mode change and skips same-language translation");
+            VerifyModelFiles(root);
             var privateAudio = store.AudioPath(draft);
             Check(!File.Exists(legacyAudio) && File.ReadAllBytes(privateAudio).AsSpan().IndexOf(audio.AsSpan(0, 128)) < 0,
                 "Legacy WAV upgraded to private recording");
@@ -129,6 +134,7 @@ internal static class SmokeTest
                 Check(!File.Exists(scratch), "Temporary audio erased on cancellation");
             }
             VerifyPrivateRecording(root, audio, format);
+            VerifyLiveWindow(root, audio);
             VerifyCellSwitchAndCorrection();
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
@@ -140,6 +146,9 @@ internal static class SmokeTest
                 == "Hey, kannst du mir etwas erzählen über dich?", "Dictated questions remain questions");
             Check(TextProcessing.RemoveHesitations("Ich, ich finde das sehr, sehr gut.", "de") ==
                 "Ich finde das sehr, sehr gut.", "Remove a repeated pronoun and retain intentional emphasis");
+            Check(TextProcessing.RemoveHesitations("Äh, ähm!", "de").Length == 0 &&
+                TextProcessing.RemoveHesitations("Um, uh.", "en").Length == 0,
+                "Discard punctuation left behind by a filler-only transcription");
             Check(TextProcessing.FormatDictation("Hallo neue Zeile Bis morgen neuer Absatz Danke", "de", true, true)
                 == "Hallo\r\nBis morgen\r\n\r\nDanke", "Dictated newlines and paragraphs");
             Check(TextProcessing.FormatDictation("Die «neue Zeile» bleibt.", "de", true, true) == "Die «neue Zeile» bleibt.",
@@ -167,7 +176,7 @@ internal static class SmokeTest
 
             var runtime = NativeLibrary.Load(Path.Combine(AppContext.BaseDirectory, "Microsoft.AI.Foundry.Local.Core.dll"));
             NativeLibrary.Free(runtime);
-            File.WriteAllText(report, "PASS WPF, audio splitting, retries, legacy credential removal, filler removal, RTL, global hotkeys, local automation, local AI runtime");
+            File.WriteAllText(report, "PASS WPF, live audio windows, recovery setup, model files, filler removal, RTL, global hotkeys, local automation, local AI runtime");
             return 0;
         }
         catch (Exception error)
@@ -226,6 +235,8 @@ internal static class SmokeTest
                 File.AppendAllLines(report, [$"Synthetic question, automatic ASR: {automatic.Language} | {automatic.Text} | Windows language: {OfflineLanguage.Detect(automatic.Text)}"]);
                 VerifyInstalledImport(local, question, "", "über dich", "de");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
+                VerifyInstantDictation(local, question, sample);
+                File.AppendAllLines(report, ["PASS offline live dictation preserved all three visits when returning to a cell"]);
             }
             var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
             File.AppendAllLines(report, ["PASS offline setup probe | " + probe]);
@@ -314,6 +325,112 @@ internal static class SmokeTest
         b.HasFormula = true;
         Check(!second.Replace("Freitag", "Samstag") && DictationDestination.BindExcelCell((IntPtr)42, b) is null,
             "Preserve formulas created during dictation");
+    }
+
+    private static void VerifyInstantDictation(LocalAi local, string firstAudio, string secondAudio)
+    {
+        var folder = Directory.CreateTempSubdirectory("Monoloque-live-");
+        try
+        {
+            var store = new DraftStore(folder.FullName);
+            var draft = new Draft();
+            var firstInput = ReadSamples(firstAudio);
+            var secondInput = ReadSamples(secondAudio);
+            Check(firstInput.Format.Equals(secondInput.Format), "Both test recordings use the same format");
+            using (var output = new PrivateRecording(store.AudioPath(draft), firstInput.Format))
+            {
+                output.Write(firstInput.Bytes, 0, firstInput.Bytes.Length);
+                output.Write(secondInput.Bytes, 0, secondInput.Bytes.Length);
+                output.Write(firstInput.Bytes, 0, firstInput.Bytes.Length);
+            }
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+            var a = new TestCell("A1");
+            var b = new TestCell("B1");
+            DictationDestination Bind(TestCell cell) => DictationDestination.BindExcelCell((IntPtr)42, cell)!;
+            var frame = new DispatcherFrame();
+            var operation = Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    var live = new InstantDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
+                        _ => { }, timeout.Token);
+                    // Simulate A1, B1, A1 being selected while recognition is still pending.
+                    live.ObserveTarget(0, Bind(a));
+                    live.ObserveTarget(firstInput.Bytes.Length, Bind(b));
+                    live.ObserveTarget(firstInput.Bytes.Length + secondInput.Bytes.Length, Bind(a));
+                    var result = await live.FinishAsync(2L * firstInput.Bytes.Length + secondInput.Bytes.Length, timeout.Token);
+                    var first = a.Value2 as string ?? "";
+                    var second = b.Value2 as string ?? "";
+                    var questionCount = System.Text.RegularExpressions.Regex.Matches(first, "über dich", System.Text.RegularExpressions.RegexOptions.IgnoreCase).Count;
+                    Check(questionCount == 2 && second.Contains("country", StringComparison.OrdinalIgnoreCase),
+                        "Repeated visits to an unchanged cell append all speech");
+                    var sentenceEnd = first.IndexOf('?') + 1;
+                    Check(sentenceEnd > 0 && result.Text == first[..sentenceEnd] + " " + second + first[sentenceEnd..],
+                        "Live history follows spoken order across destinations");
+
+                    var cancelled = new InstantDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
+                        _ => { }, timeout.Token);
+                    cancelled.ObserveTarget(0, Bind(a));
+                    try
+                    {
+                        await cancelled.FinishAsync(firstInput.Bytes.Length, new CancellationToken(canceled: true));
+                        throw new InvalidOperationException("Cancelled live finalization returned a transcript");
+                    }
+                    catch (OperationCanceledException) { }
+                    Check(Equals(a.Value2, first) && !Directory.Exists(store.WorkPath(draft)), "Cancelled finalization leaves the destination unchanged");
+                }
+                finally { frame.Continue = false; }
+            }).Task.Unwrap();
+            Dispatcher.PushFrame(frame);
+            operation.GetAwaiter().GetResult();
+        }
+        finally { DraftStore.TryDeleteWork(folder.FullName); }
+
+        static (WaveFormat Format, byte[] Bytes) ReadSamples(string path)
+        {
+            using var wave = new WaveFileReader(path);
+            var bytes = new byte[checked((int)wave.Length)];
+            wave.ReadExactly(bytes);
+            return (wave.WaveFormat, bytes);
+        }
+    }
+
+    private static void VerifyModelFiles(string root)
+    {
+        var folder = Path.Combine(root, "model-fixture");
+        Directory.CreateDirectory(folder);
+        var weights = Path.Combine(folder, "demo.onnx");
+        File.WriteAllBytes(weights, []);
+        Check(!LocalAi.HasLocalModelFiles(folder, CancellationToken.None), "Empty model weights are not ready");
+        File.WriteAllBytes(weights, [1]);
+        Check(LocalAi.HasLocalModelFiles(folder, CancellationToken.None), "Model with local weights is ready");
+        try { File.CreateSymbolicLink(Path.Combine(folder, "demo.onnx.data"), weights); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
+        Check(!LocalAi.HasLocalModelFiles(folder, CancellationToken.None), "Model must not reference a file through a link");
+    }
+
+    private static void VerifyLiveWindow(string root, byte[] audio)
+    {
+        var path = Path.Combine(root, "active.mqa");
+        var wave = Path.Combine(root, "window.wav");
+        var format = new WaveFormat(16000, 16, 1);
+        const int start = 65524, bytesWritten = 150000, completeBytes = 131072;
+        long end = bytesWritten;
+        using (var writer = new PrivateRecording(path, format))
+        {
+            writer.Write(audio, 0, bytesWritten);
+            writer.Flush();
+            Check(AudioFiles.WriteLiveWindow(path, start, ref end, true, wave, CancellationToken.None) is null &&
+                !File.Exists(wave), "A closed live section waits for its audio to be available");
+            Check(AudioFiles.WriteLiveWindow(path, start, ref end, false, wave, CancellationToken.None) == true &&
+                end == completeBytes, "An active live section reads its completed blocks");
+            using var reader = new WaveFileReader(wave);
+            var excerpt = new byte[checked((int)reader.Length)];
+            reader.ReadExactly(excerpt);
+            Check(excerpt.AsSpan().SequenceEqual(audio.AsSpan(start, completeBytes - start)), "Live WAV contains only the requested audio window");
+        }
+        File.Delete(wave);
+        File.Delete(path);
     }
 
     private static void VerifyPrivateRecording(string root, byte[] audio, WaveFormat format)
@@ -476,6 +593,8 @@ internal static class SmokeTest
                 throw new InvalidOperationException("An occupied global hotkey was accepted");
             }
             catch (System.ComponentModel.Win32Exception) { }
+            var unavailable = competing.RegisterAvailable("Ctrl+Alt+Shift+F21", "Ctrl+Alt+Shift+F24", "Ctrl+Alt+Shift+F20");
+            Check(unavailable.SequenceEqual(["Ctrl+Alt+Shift+F21"]), "One occupied shortcut does not disable the others at launch");
             keys.Update("", "", "");
             competing.Update("Ctrl+Alt+Shift+F21", "", "");
         }

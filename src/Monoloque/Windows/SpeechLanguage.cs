@@ -10,8 +10,10 @@ internal static class SpeechLanguage
 {
     private static string Folder => Path.Combine(AppContext.BaseDirectory, "engines", "language");
     private static string Model => Path.Combine(Folder, "ggml-tiny-q5_1.bin");
+    private static readonly string[] Libraries = ["whisper.dll", "ggml-whisper.dll", "ggml-base-whisper.dll", "ggml-cpu-whisper.dll"];
     internal static bool Installed => LocalPath.IsLocal(Model) && new FileInfo(Model) is { Exists: true, Length: 32152673 } &&
-        File.Exists(Path.Combine(Folder, "whisper.dll"));
+        Libraries.Select(name => Path.Combine(Folder, name))
+            .All(file => LocalPath.IsLocal(file) && new FileInfo(file) is { Exists: true, Length: > 0 });
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr Open(byte[] model, nuint bytes);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Mel(IntPtr context, float[] samples, int count, int threads);
@@ -38,7 +40,8 @@ internal static class SpeechLanguage
         foreach (var folder in folders)
         {
             token.ThrowIfCancellationRequested();
-            if (!NativeLibrary.TryLoad(Path.Combine(folder, "whisper.dll"), typeof(SpeechLanguage).Assembly,
+            var dll = Path.Combine(folder, "whisper.dll");
+            if (!LocalPath.IsLocal(dll) || !NativeLibrary.TryLoad(dll, typeof(SpeechLanguage).Assembly,
                 DllImportSearchPath.UseDllDirectoryForDependencies | DllImportSearchPath.System32, out var library))
                 continue;
             try

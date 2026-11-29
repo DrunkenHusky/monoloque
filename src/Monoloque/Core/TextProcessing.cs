@@ -14,6 +14,9 @@ internal static partial class TextProcessing
             cleaned = EnglishHesitations().Replace(cleaned, "");
         if (language is "" or "de" or "en")
             cleaned = RepeatedPronouns().Replace(cleaned, "$1");
+        if (cleaned.Length != text.Length &&
+            cleaned.EnumerateRunes().All(rune => Rune.IsWhiteSpace(rune) || Rune.IsPunctuation(rune)))
+            return "";
         return cleaned.Trim();
     }
 

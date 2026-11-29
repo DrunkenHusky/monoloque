@@ -1,9 +1,9 @@
-Monoloque 0.4.0 für Windows 11 ab 24H2
+Monoloque 0.4.1 für Windows 11 ab 24H2
 
-- Das 252 Anzeigeeinheiten breite Panel nutzt Windows-11-Steuerelemente, ein Mikrofonsymbol mit Tastaturhinweis und ein Stoppsymbol während der Aufnahme.
-- Sofort-Diktat schreibt abschnittsweise in unterstützte Textfelder und Excel-Zellen. Der Verlauf enthält das gesamte Diktat.
-- Neue Zeilen und Absätze lassen sich sprechen. Eigene Schreibaktionen, ein E-Mail-Modus und persönliche Stilvorgaben sind lokal konfigurierbar.
-- Die App prüft die benötigten Modelle vor Aufnahme und Import. Deutsch nach Deutsch überspringt die Übersetzung auch bei automatisch erkanntem Deutsch.
-- Auf Ryzen AI ist Whisper Medium optional. Für Schreibaktionen und Übersetzungen stehen kompatible Foundry-Beschleuniger und ein lokaler Vulkan-Ausweichweg zur Verfügung. CPU-Nutzung für diese Textaufgaben ist dort standardmäßig deaktiviert.
+- Das Sofort-Diktat schließt das Mikrofon beim Verwerfen direkt. Die Verarbeitung nach dem Stoppen lässt sich abbrechen.
+- Beim Zurückwechseln in dieselbe Excel-Zelle bleiben ausstehende Textabschnitte erhalten. Der Verlauf zeigt das Diktat in der gesprochenen Reihenfolge.
+- Die Modellvorbereitung berücksichtigt gespeicherte Diktate. Modellpfade und lokale Hilfsprozesse werden vor der Inferenz geprüft.
+- Belegte Tastenkürzel werden einzeln gemeldet. Die übrigen Kürzel bleiben verfügbar.
+- Fülllaute ohne gesprochenen Inhalt erzeugen keinen Eintrag im Verlauf.
 
-Für den Ryzen AI 7 350 verwende den x64-Installer. Wähle anschließend im Panel den gewünschten Modus und bereite in den Einstellungen die lokalen Modelle vor.
+Für Intel- und AMD-PCs wähle den x64-Installer. Für Windows auf ARM gibt es den ARM64-Installer. Die SHA-256-Dateien stehen neben den Installern.

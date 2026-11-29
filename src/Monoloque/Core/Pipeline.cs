@@ -24,6 +24,8 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             if (draft.NeedsTranslation && language.Length == 0)
                 language = OfflineLanguage.Detect(spoken.Text);
             result = TextProcessing.FormatDictation(result, language, prefs.Polish, prefs.SpokenBreaks);
+            if (string.IsNullOrWhiteSpace(result))
+                throw new InvalidDataException(T.Get("NoSpeech"));
 
             if (draft.Action is null && draft.NeedsTranslation && language.Length == 0)
                 notice = T.Get("UnknownDictationLanguage");

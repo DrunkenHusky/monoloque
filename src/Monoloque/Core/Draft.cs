@@ -62,6 +62,8 @@ internal sealed class Draft
     public string TargetLanguage { get; set; } = "";
     [System.Text.Json.Serialization.JsonIgnore]
     public bool NeedsTranslation => TargetLanguage.Length > 0 && !Core.Language.Matches(Language, TargetLanguage);
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NeedsTextModel => Action is not null || NeedsTranslation;
     public bool IncludeContext { get; set; }
     public bool IncludeClipboard { get; set; }
     public List<string> Screenshots { get; init; } = [];

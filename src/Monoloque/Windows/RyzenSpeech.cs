@@ -27,6 +27,9 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
     private readonly Queue<string> backends = new(["npu", "vulkan"]);
     internal string? FallbackReason { get; private set; }
 
+    internal bool HasProtectedWorker() =>
+        backends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
+
     internal string? InstalledWorker(string backend)
     {
         var folder = Path.Combine(AppContext.BaseDirectory, "engines", backend);
@@ -57,9 +60,10 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             var label = (medium ? "Whisper Medium" : "Whisper Small") + (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
             if (exe is null)
                 FallbackReason ??= T.Get("RyzenSetup");
+            else if (!OfflinePolicy.IsProtected(exe))
+                FallbackReason ??= T.Get("FirewallRequired");
             else
             {
-                OfflinePolicy.RequireProtection(exe);
                 progress(T.Format("ProgressLoad", label));
                 try
                 {
@@ -71,7 +75,8 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
                         return new(part.Value.Text, label, part.Value.Language);
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                catch (Win32Exception) when (!token.IsCancellationRequested) { }
+                catch (Exception error) when (!token.IsCancellationRequested &&
+                    error is Win32Exception or IOException or InvalidDataException or System.Text.Json.JsonException) { }
                 FallbackReason ??= T.Get("RyzenUnavailable");
             }
             backends.Dequeue();
@@ -135,9 +140,25 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             using var stream = File.OpenRead(transcript);
             using var json = await System.Text.Json.JsonDocument.ParseAsync(stream, cancellationToken: token);
             var result = json.RootElement;
-            var text = string.Concat(result.GetProperty("transcription").EnumerateArray()
-                .Select(segment => segment.GetProperty("text").GetString()));
-            return (text.Trim(), result.GetProperty("result").GetProperty("language").GetString() ?? "");
+            if (result.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                !result.TryGetProperty("transcription", out var segments) ||
+                segments.ValueKind != System.Text.Json.JsonValueKind.Array)
+                return null;
+            var text = new System.Text.StringBuilder();
+            foreach (var segment in segments.EnumerateArray())
+            {
+                if (segment.ValueKind != System.Text.Json.JsonValueKind.Object ||
+                    !segment.TryGetProperty("text", out var value) || value.ValueKind != System.Text.Json.JsonValueKind.String)
+                    return null;
+                text.Append(value.GetString());
+            }
+            var detected = result.TryGetProperty("result", out var metadata) &&
+                metadata.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                metadata.TryGetProperty("language", out var code) &&
+                code.ValueKind == System.Text.Json.JsonValueKind.String ? code.GetString() : null;
+            // A worker without language metadata cannot safely feed automatic translation.
+            if (language.Length == 0 && string.IsNullOrWhiteSpace(detected)) return null;
+            return (text.ToString().Trim(), detected ?? language);
         }
         finally
         {
