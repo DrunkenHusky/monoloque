@@ -17,7 +17,7 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
     internal const string MediumEncoder = "ggml-medium-q5_0-encoder-vitisai.rai";
     internal const long MediumModelBytes = 539212467;
     internal const long MediumEncoderBytes = 358710712;
-    private string ModelFile(bool useMedium) => Path.Combine(Cache(root), useMedium ? MediumModel : Model);
+    private string ModelFile => Path.Combine(Cache(root), medium ? MediumModel : Model);
     internal static string Cache(string root) => Path.Combine(root, "amd-whisper");
 
     internal static bool IsRyzenAi => RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
@@ -25,18 +25,18 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
         cpu.Contains("Ryzen AI", StringComparison.OrdinalIgnoreCase);
 
     private static readonly string[] Backends = ["npu", "vulkan"];
-    private readonly HashSet<(string Backend, bool Medium)> failedBackends = [];
+    private readonly HashSet<string> failedBackends = [];
     internal string? FallbackReason { get; private set; }
 
     internal bool HasProtectedWorker() =>
-        Backends.Select(backend => InstalledWorker(backend, medium)).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
+        Backends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
 
-    private string? InstalledWorker(string backend, bool useMedium)
+    private string? InstalledWorker(string backend)
     {
         var folder = Path.Combine(AppContext.BaseDirectory, "engines", backend);
         var exe = Path.Combine(folder, "whisper-cli.exe");
-        if (!HasFile(ModelFile(useMedium), useMedium ? MediumModelBytes : ModelBytes) ||
-            (backend == "npu" && !HasFile(Path.Combine(Cache(root), useMedium ? MediumEncoder : Encoder), useMedium ? MediumEncoderBytes : EncoderBytes)))
+        if (!HasFile(ModelFile, medium ? MediumModelBytes : ModelBytes) ||
+            (backend == "npu" && !HasFile(Path.Combine(Cache(root), medium ? MediumEncoder : Encoder), medium ? MediumEncoderBytes : EncoderBytes)))
             return null;
         foreach (var name in new[] { "whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-cpu.dll", "ggml-base.dll",
             backend == "npu" ? "flexmlrt.dll" : "ggml-vulkan.dll" })
@@ -55,54 +55,35 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
         Action<string> progress, CancellationToken token, bool preferAccuracy)
     {
         token.ThrowIfCancellationRequested();
-        // Reuse an already prepared Medium model within the same device tier.
-        // Keep the Small NPU path ahead of a Medium GPU when only Small fits the NPU.
-        if (preferAccuracy && !medium && !failedBackends.Contains((backend, true)))
-        {
-            var preparedMedium = InstalledWorker(backend, useMedium: true);
-            if (preparedMedium is not null &&
-                await TryModelAsync(backend, preparedMedium, useMedium: true) is { } accurate)
-                return accurate;
-            failedBackends.Add((backend, true));
-        }
-        if (failedBackends.Contains((backend, medium)))
+        if (failedBackends.Contains(backend))
             return null;
 
-        var part = await TryModelAsync(backend, InstalledWorker(backend, medium), medium);
-        if (part is null)
-            failedBackends.Add((backend, medium));
-        return part;
-
-        async Task<SpeechPart?> TryModelAsync(string device, string? exe, bool useMedium)
+        var exe = InstalledWorker(backend);
+        var label = (medium ? "Whisper Medium" : "Whisper Small") +
+            (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
+        if (exe is null)
+            FallbackReason ??= T.Get("RyzenSetup");
+        else if (!OfflinePolicy.IsProtected(exe))
+            FallbackReason ??= T.Get("FirewallRequired");
+        else
         {
-            if (exe is null)
-            {
-                FallbackReason ??= T.Get("RyzenSetup");
-                return null;
-            }
-            if (!OfflinePolicy.IsProtected(exe))
-            {
-                FallbackReason ??= T.Get("FirewallRequired");
-                return null;
-            }
-            var label = (useMedium ? "Whisper Medium" : "Whisper Small") +
-                (device == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
             progress(T.Format("ProgressLoad", label));
             try
             {
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
                 timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                var result = await RunAsync(exe, ModelFile(useMedium), wave, language, device, () =>
+                var part = await RunAsync(exe, ModelFile, wave, language, backend, () =>
                     progress(T.Format("ProgressSpeech", label, index)), timeout.Token, preferAccuracy);
-                if (result is not null)
-                    return new(result.Value.Text, label, result.Value.Language);
+                if (part is not null)
+                    return new(part.Value.Text, label, part.Value.Language);
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
             catch (Exception error) when (!token.IsCancellationRequested &&
                 error is Win32Exception or IOException or InvalidDataException or System.Text.Json.JsonException) { }
             FallbackReason ??= T.Get("RyzenUnavailable");
-            return null;
         }
+        failedBackends.Add(backend);
+        return null;
     }
 
     internal static bool IsActive(string backend, string message) => backend == "npu"
