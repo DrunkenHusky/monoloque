@@ -61,9 +61,9 @@ english.UpdateWaitError=Monoloque has not closed. Start the update again once th
 
 [Code]
 #if Arch == "arm64"
-  #define LastRule 0
+  #define LastRule 1
 #else
-  #define LastRule 3
+  #define LastRule 4
 #endif
 
 var
@@ -113,9 +113,10 @@ end;
 function AppPath: String;
 begin
   case CurrentRule of
-    1: Result := ExpandConstant('{app}\engines\npu\whisper-cli.exe');
-    2: Result := ExpandConstant('{app}\engines\vulkan\whisper-cli.exe');
-    3: Result := ExpandConstant('{app}\engines\translation\llama-completion.exe');
+    1: Result := ExpandConstant('{app}\engines\cpu\whisper-cli.exe');
+    2: Result := ExpandConstant('{app}\engines\npu\whisper-cli.exe');
+    3: Result := ExpandConstant('{app}\engines\vulkan\whisper-cli.exe');
+    4: Result := ExpandConstant('{app}\engines\translation\llama-completion.exe');
   else
     Result := ExpandConstant('{app}\Monoloque.exe');
   end;

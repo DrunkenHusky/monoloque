@@ -14,6 +14,7 @@ public partial class Panel
     private bool notesQueued;
     private WhatsNewWindow? releaseNotesWindow;
     private ReleaseUpdate.UpdateRelease? availableUpdate;
+    private ReleaseUpdate.UpdateRelease? notifiedUpdate;
     private bool checkingUpdate;
     private bool installingUpdate;
 
@@ -69,13 +70,21 @@ public partial class Panel
             if (interactive)
                 await InstallUpdateAsync(release);
             else if (newlyAvailable)
-                NotifyUpdate(T.Format("UpdateAvailable", release.Version));
+                NotifyUpdate(T.Format("UpdateAvailable", release.Version), release);
         }
         else if (interactive)
             NotifyUpdate(T.Get("UpdateCurrent"));
     }
 
-    private async Task InstallUpdateAsync(ReleaseUpdate.UpdateRelease release)
+    private async Task InstallNotifiedUpdateAsync()
+    {
+        var release = notifiedUpdate;
+        notifiedUpdate = null;
+        if (release is not null && release.Version == availableUpdate?.Version)
+            await InstallUpdateAsync(release, notificationClicked: true);
+    }
+
+    private async Task InstallUpdateAsync(ReleaseUpdate.UpdateRelease release, bool notificationClicked = false)
     {
         if (installingUpdate || checkingUpdate || closing)
             return;
@@ -84,8 +93,10 @@ public partial class Panel
             NotifyUpdate(T.Get("UpdateBusy"));
             return;
         }
-        if (!Confirm("UpdateConfirm", release.Version) || !CanInstallUpdate)
+        if (!notificationClicked && (!Confirm("UpdateConfirm", release.Version) || !CanInstallUpdate))
             return;
+        if (notificationClicked)
+            ShowPanel(activate: true);
 
         installingUpdate = true;
         var previousPhase = phase;
@@ -126,8 +137,9 @@ public partial class Panel
         }
     }
 
-    private void NotifyUpdate(string message)
+    private void NotifyUpdate(string message, ReleaseUpdate.UpdateRelease? release = null)
     {
+        notifiedUpdate = release;
         if (IsVisible && CanInstallUpdate)
         {
             detail = message;

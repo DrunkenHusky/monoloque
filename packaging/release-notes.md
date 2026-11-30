@@ -1,8 +1,6 @@
-Monoloque 0.6.0 für Windows 11 ab 24H2
+Monoloque 0.6.1 für Windows 11 ab 24H2
 
-- Das Sofort-Diktat setzt Text am Cursor in Word Desktop ein. In Excel und Word korrigiert Monoloque den zuvor eingefügten Text, solange das Diktatziel und die betreffende Stelle passen.
-- In weiteren unterstützten Textfeldern tippt die virtuelle Windows-Tastatur fertige Abschnitte. Wechselt das Eingabefeld, bleibt der Abschnitt im Verlauf. Die Tastatur gibt keine Befehle zum Absenden oder Löschen ein.
-- Schreibaktionen wie **E-Mail** verwenden auf Ryzen AI eine gründlichere Spracherkennung mit mehr Erkennungskandidaten. Whisper Medium bleibt eine wählbare Option. Die Standardvorlage übernimmt Namen und Zahlungsangaben eng aus dem Diktat. Das Original kannst du weiterhin kopieren.
-- Monoloque versucht zuerst die verfügbaren NPU-Modelle, dann GPU-Modelle und zuletzt die CPU. Bei der AMD-Whisper-Variante beschleunigt die NPU den Encoder. Der Decoder läuft auf der CPU. Bestehende CPU-Einstellungen für Schreibaktionen und Übersetzung bleiben gespeichert.
-
-Ab Version 0.5.0 kannst du dieses Update über das Monoloque-Symbol im Infobereich installieren. Danach zeigt Monoloque beim ersten sichtbaren Start die Neuerungen an.
+- Whisper Medium transkribiert alle Diktate und Dateiimporte. Bei einem fehlenden Modell führt Monoloque vor der Aufnahme zur Modelleinrichtung.
+- Das Panel zeigt erkannte Abschnitte schon während der Aufnahme und scrollt zum neuesten Text. Übersetzungen und Schreibaktionen folgen nach dem Stoppen.
+- Die AMD-NPU hat Vorrang. Der Diktatstatus meldet das verwendete Gerät und Hinweise, falls der AMD-Encoder oder die XRT-Laufzeit fehlt.
+- Ein Klick auf die Windows-Update-Benachrichtigung startet das Update direkt, sobald Monoloque für eine Installation bereit ist.

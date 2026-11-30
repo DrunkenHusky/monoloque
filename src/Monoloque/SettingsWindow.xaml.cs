@@ -38,8 +38,6 @@ public partial class SettingsWindow : Window
         TargetBox.SelectedValue = prefs.TargetLanguage;
         LoadMics(prefs.Microphone);
         LimitBox.Text = prefs.MaxMinutes.ToString(CultureInfo.InvariantCulture);
-        MediumBox.Visibility = RyzenSpeech.IsRyzenAi ? Visibility.Visible : Visibility.Collapsed;
-        MediumBox.IsChecked = prefs.MediumSpeech;
         PolishBox.IsChecked = prefs.Polish;
         CpuTranslationBox.IsChecked = prefs.AllowCpuTranslation;
 
@@ -152,7 +150,6 @@ public partial class SettingsWindow : Window
             WritingActions = actions.Select(a => a with { Name = a.Name.Trim(), Prompt = a.Prompt.Trim() }).ToList(),
             PersonalStyle = StyleBox.Text.Trim(),
             SpokenBreaks = BreaksBox.IsChecked == true,
-            MediumSpeech = MediumBox.IsChecked == true,
             AllowCpuTranslation = CpuTranslationBox.IsChecked == true,
             Polish = PolishBox.IsChecked == true,
             AlwaysOnTop = TopBox.IsChecked == true,

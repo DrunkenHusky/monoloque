@@ -32,7 +32,6 @@ internal sealed record Preferences
 {
     public string Language { get; set; } = "";
     public string TargetLanguage { get; set; } = "";
-    public bool MediumSpeech { get; set; }
     public bool AllowCpuTranslation { get; set; } = true;
     public bool SpokenBreaks { get; set; } = true;
     public string PersonalStyle { get; set; } = "";
@@ -74,7 +73,6 @@ internal sealed class Draft
     public Guid Id { get; init; } = Guid.NewGuid();
     public WritingAction? Action { get; init; }
     public string PersonalStyle { get; init; } = "";
-    public bool MediumSpeech { get; init; }
     // Older recordings did not store their mode. Treat that case as unknown on recovery.
     public bool? IsInstant { get; init; }
     public string? ImportedFile { get; init; }

@@ -5,7 +5,7 @@ namespace Monoloque.Core;
 internal sealed class Pipeline(LocalAi local, DraftStore store)
 {
     public async Task<Dictation> RunAsync(
-        Draft draft, Preferences prefs, Action<string> progress, CancellationToken token)
+        Draft draft, Preferences prefs, Action<string> progress, CancellationToken token, SpeechPart? recognized = null)
     {
         var work = store.WorkPath(draft);
         try
@@ -13,10 +13,14 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
             if (draft.ImportedFile is { } importedPath && !MediaImport.Accepts(importedPath))
                 throw new InvalidDataException(T.Get("LocalMediaOnly"));
 
-            progress(T.Get("ProgressAudio"));
-            var files = AudioFiles.Segment(draft.ImportedFile ?? store.RecordingInput(draft), work, token);
-            var spoken = await local.TranscribeAsync(files, draft.Language, progress, token, draft.MediumSpeech,
-                preferAccuracy: draft.Action is not null);
+            if (recognized is null)
+            {
+                progress(T.Get("ProgressAudio"));
+                var files = AudioFiles.Segment(draft.ImportedFile ?? store.RecordingInput(draft), work, token);
+                recognized = await local.TranscribeAsync(files, draft.Language, progress, token,
+                    preferAccuracy: draft.Action is not null);
+            }
+            var spoken = recognized;
 
             string? notice = null;
             var result = spoken.Text;
