@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.6.0
+
+- Das Sofort-Diktat setzt Text am Cursor in Word Desktop ein. In Excel und Word korrigiert Monoloque den zuvor eingefügten Text, solange das Diktatziel und die betreffende Stelle passen.
+- In weiteren unterstützten Textfeldern tippt die virtuelle Windows-Tastatur fertige Abschnitte. Wechselt das Eingabefeld, bleibt der Abschnitt im Verlauf. Die Tastatur gibt keine Befehle zum Absenden oder Löschen ein.
+- Schreibaktionen wie **E-Mail** verwenden auf Ryzen AI eine gründlichere Spracherkennung mit mehr Erkennungskandidaten. Whisper Medium bleibt eine wählbare Option. Die Standardvorlage übernimmt Namen und Zahlungsangaben eng aus dem Diktat. Das Original kannst du weiterhin kopieren.
+- Monoloque versucht zuerst die verfügbaren NPU-Modelle, dann GPU-Modelle und zuletzt die CPU. Bei der AMD-Whisper-Variante beschleunigt die NPU den Encoder. Der Decoder läuft auf der CPU. Bestehende CPU-Einstellungen für Schreibaktionen und Übersetzung bleiben gespeichert.
+
 ## 0.5.0
 
 - Monoloque sucht beim Start und danach täglich nach stabilen Updates. Du kannst die automatische Suche unter **Einstellungen → Panel** ausschalten oder im Infobereich manuell suchen.

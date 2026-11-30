@@ -13,6 +13,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     internal const string TextModel = "qwen2.5-1.5b";
     private readonly Dictionary<string, IModel> loaded = new();
     private readonly HashSet<string> failedVariants = [];
+    private readonly HashSet<(string Alias, DeviceType Device)> unavailableDevices = [];
     private readonly SemaphoreSlim modelGate = new(1);
     internal int LoadedModels => loaded.Count;
     private string SpeechPrepared => Path.Combine(dataFolder, "whisper-prepared");
@@ -97,6 +98,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 catch (FoundryLocalException) { token.ThrowIfCancellationRequested(); }
             }
             failedVariants.Clear();
+            unavailableDevices.Clear();
         }
         finally { modelGate.Release(); }
     }
@@ -210,7 +212,8 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     internal RyzenSpeech? CreateSpeechSession(bool medium) => RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder, medium) : null;
 
     public async Task<SpeechPart> TranscribeAsync(
-        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token, bool medium = false, RyzenSpeech? session = null)
+        IEnumerable<string> files, string language, Action<string> progress, CancellationToken token,
+        bool medium = false, RyzenSpeech? session = null, bool preferAccuracy = false)
     {
         OfflinePolicy.RequireProtection();
         var parts = new List<string>();
@@ -222,15 +225,14 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         {
             token.ThrowIfCancellationRequested();
             index++;
-            var accelerated = native is null ? null : await native.TryAsync(file, language, index, progress, token);
             var source = language;
-            if (accelerated is null && source.Length == 0)
+            async Task<SpeechPart> ReadFoundry(IModel model)
             {
-                progress(T.Get("ProgressLanguage"));
-                source = SpeechLanguage.Detect(file, token);
-            }
-            var part = accelerated ?? await UseModelAsync(SpeechModel, progress, token, async model =>
-            {
+                if (source.Length == 0)
+                {
+                    progress(T.Get("ProgressLanguage"));
+                    source = SpeechLanguage.Detect(file, token);
+                }
                 var client = await model.GetAudioClientAsync(token);
                 client.Settings.Language = Language.SpeechCode(source);
                 client.Settings.Temperature = 0;
@@ -238,7 +240,20 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 progress(T.Format("ProgressSpeech", engine, index));
                 var response = await client.TranscribeAudioAsync(file, token);
                 return new SpeechPart(response.Text, engine, source);
-            });
+            }
+
+            Task<SpeechPart?> TryFoundry(DeviceType device) =>
+                source.Length == 0 && !SpeechLanguage.Installed
+                    ? Task.FromResult<SpeechPart?>(null)
+                    : TryAcceleratedModelAsync(SpeechModel, device, progress, token, ReadFoundry);
+
+            var part = native is null
+                ? await UseModelAsync(SpeechModel, progress, token, ReadFoundry)
+                : await native.TryAsync("npu", file, language, index, progress, token, preferAccuracy)
+                    ?? await TryFoundry(DeviceType.NPU)
+                    ?? await native.TryAsync("vulkan", file, language, index, progress, token, preferAccuracy)
+                    ?? await TryFoundry(DeviceType.GPU)
+                    ?? await UseModelAsync(SpeechModel, progress, token, ReadFoundry, DeviceType.CPU);
             if (!string.IsNullOrWhiteSpace(part.Text))
             {
                 parts.Add(part.Text.Trim());
@@ -262,11 +277,10 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     {
         OfflinePolicy.RequireProtection();
         string engine = "";
-        var tryAccelerators = true;
         var tryVulkan = RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder);
         async Task<string> Generate(string instruction, string transcript)
         {
-            Task<string> Foundry(bool acceleratedOnly) => UseModelAsync(TextModel, progress, token, async model =>
+            async Task<string> ReadFoundry(IModel model)
             {
                 engine = Label(model);
                 progress(T.Format("ProgressTranslate", engine));
@@ -280,13 +294,11 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 if (choice is null || choice.FinishReason is "length" or "content_filter")
                     throw new InvalidDataException(T.Get("ModelOutputError"));
                 return choice.Message.Content ?? "";
-            }, acceleratedOnly);
-            if (tryAccelerators)
-            {
-                try { return await Foundry(true); }
-                catch (Exception ex) when (!token.IsCancellationRequested && ex is InvalidOperationException or FoundryLocalException)
-                { tryAccelerators = false; }
             }
+            var accelerated = await TryAcceleratedModelAsync(TextModel, DeviceType.NPU, progress, token, ReadFoundry)
+                ?? await TryAcceleratedModelAsync(TextModel, DeviceType.GPU, progress, token, ReadFoundry);
+            if (accelerated is not null)
+                return accelerated;
             if (tryVulkan)
             {
                 try
@@ -301,7 +313,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 { tryVulkan = false; }
             }
             if (!allowCpu) throw new InvalidOperationException(T.Get("TranslationHardware"));
-            return await Foundry(false);
+            return await UseModelAsync(TextModel, progress, token, ReadFoundry, DeviceType.CPU);
         }
         if (action is null)
             return (await TextProcessing.TransformAsync(text, target, Generate), engine);
@@ -316,9 +328,24 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         return (document, engine);
     }
 
+    private async Task<TResult?> TryAcceleratedModelAsync<TResult>(string alias, DeviceType device,
+        Action<string> progress, CancellationToken token, Func<IModel, Task<TResult>> run) where TResult : class
+    {
+        token.ThrowIfCancellationRequested();
+        if (unavailableDevices.Contains((alias, device)))
+            return null;
+
+        try { return await UseModelAsync(alias, progress, token, run, device); }
+        catch (Exception error) when (!token.IsCancellationRequested && error is InvalidOperationException or FoundryLocalException)
+        {
+            unavailableDevices.Add((alias, device));
+            return null;
+        }
+    }
+
     private Task<TResult> UseModelAsync<TResult>(string alias, Action<string> progress, CancellationToken token,
-        Func<IModel, Task<TResult>> run, bool acceleratedOnly = false) => RetryAcceleratorsAsync(
-            () => GetCachedModelAsync(alias, progress, token, acceleratedOnly), m => m.Info.Runtime?.DeviceType,
+        Func<IModel, Task<TResult>> run, DeviceType? device = null) => RetryAcceleratorsAsync(
+            () => GetCachedModelAsync(alias, progress, token, device), m => m.Info.Runtime?.DeviceType,
             run, async model =>
             {
                 await modelGate.WaitAsync(token);
@@ -348,12 +375,12 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
     }
 
-    private async Task<IModel> GetCachedModelAsync(string alias, Action<string> progress, CancellationToken token, bool acceleratedOnly)
+    private async Task<IModel> GetCachedModelAsync(string alias, Action<string> progress, CancellationToken token, DeviceType? device)
     {
         await modelGate.WaitAsync(token);
         try
         {
-            if (loaded.TryGetValue(alias, out var existing) && (!acceleratedOnly || Accelerated(existing)))
+            if (loaded.TryGetValue(alias, out var existing) && MatchesDevice(existing, device))
                 return existing;
             var cacheRoot = Path.Combine(dataFolder, "ai");
             if (!LocalPath.IsLocal(cacheRoot) || !Directory.Exists(cacheRoot))
@@ -363,7 +390,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             var catalog = await manager.GetCatalogAsync(token);
             var cached = await catalog.GetCachedModelsAsync(token);
             Exception? failure = null;
-            foreach (var model in cached.Where(m => m.Alias == alias && (!acceleratedOnly || Accelerated(m)) && !failedVariants.Contains(m.Id))
+            foreach (var model in cached.Where(m => m.Alias == alias && MatchesDevice(m, device) && !failedVariants.Contains(m.Id))
                 .OrderBy(m => DeviceRank(m.Info.Runtime?.DeviceType)))
             {
                 token.ThrowIfCancellationRequested();
@@ -371,6 +398,11 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                     continue;
                 try
                 {
+                    if (loaded.TryGetValue(alias, out existing))
+                    {
+                        await existing.UnloadAsync(token);
+                        loaded.Remove(alias);
+                    }
                     progress(T.Format("ProgressLoad", Label(model)));
                     await model.LoadAsync(token);
                     return loaded[alias] = model;
@@ -378,6 +410,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
                 catch (FoundryLocalException error)
                 {
                     token.ThrowIfCancellationRequested();
+                    failedVariants.Add(model.Id);
                     failure = error;
                 }
             }
@@ -385,6 +418,13 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
         finally { modelGate.Release(); }
     }
+
+    private static bool MatchesDevice(IModel model, DeviceType? device) => device switch
+    {
+        null => true,
+        DeviceType.CPU => !Accelerated(model),
+        _ => model.Info.Runtime?.DeviceType == device
+    };
 
     private async Task<FoundryLocalManager> InitializeAsync(bool provisioning, CancellationToken token)
     {

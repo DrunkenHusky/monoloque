@@ -410,7 +410,7 @@ public partial class Panel : Window
         if (phase != Phase.Recording || microphone is null)
             return;
 
-        instant?.Tick(microphone.BytesWritten);
+        instant?.Tick(microphone.BytesWritten, microphone.Level);
         LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
         if (displayedSecond != (int)elapsed.Elapsed.TotalSeconds)
             UpdateRecordingStatus();

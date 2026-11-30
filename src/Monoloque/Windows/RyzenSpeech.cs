@@ -6,7 +6,7 @@ using Monoloque.Core;
 
 namespace Monoloque.Windows;
 
-// Each dictation retries the NPU first. A failed device is skipped for the remaining chunks.
+// LocalAi chooses the device tier. A failed native backend is skipped for the remaining chunks.
 internal sealed class RyzenSpeech(string root, bool medium = false)
 {
     internal const string Model = "ggml-small-q5_1.bin";
@@ -24,13 +24,14 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
         Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") is string cpu &&
         cpu.Contains("Ryzen AI", StringComparison.OrdinalIgnoreCase);
 
-    private readonly Queue<string> backends = new(["npu", "vulkan"]);
+    private static readonly string[] Backends = ["npu", "vulkan"];
+    private readonly HashSet<string> failedBackends = [];
     internal string? FallbackReason { get; private set; }
 
     internal bool HasProtectedWorker() =>
-        backends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
+        Backends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
 
-    internal string? InstalledWorker(string backend)
+    private string? InstalledWorker(string backend)
     {
         var folder = Path.Combine(AppContext.BaseDirectory, "engines", backend);
         var exe = Path.Combine(folder, "whisper-cli.exe");
@@ -50,37 +51,38 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
         return file.Exists && (expectedSize is long size ? file.Length == size : file.Length > 0);
     }
 
-    public async Task<SpeechPart?> TryAsync(string wave, string language, int index,
-        Action<string> progress, CancellationToken token)
+    public async Task<SpeechPart?> TryAsync(string backend, string wave, string language, int index,
+        Action<string> progress, CancellationToken token, bool preferAccuracy)
     {
-        while (backends.TryPeek(out var backend))
+        token.ThrowIfCancellationRequested();
+        if (failedBackends.Contains(backend))
+            return null;
+
+        var exe = InstalledWorker(backend);
+        var label = (medium ? "Whisper Medium" : "Whisper Small") +
+            (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
+        if (exe is null)
+            FallbackReason ??= T.Get("RyzenSetup");
+        else if (!OfflinePolicy.IsProtected(exe))
+            FallbackReason ??= T.Get("FirewallRequired");
+        else
         {
-            var exe = InstalledWorker(backend);
-            var model = ModelFile;
-            var label = (medium ? "Whisper Medium" : "Whisper Small") + (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
-            if (exe is null)
-                FallbackReason ??= T.Get("RyzenSetup");
-            else if (!OfflinePolicy.IsProtected(exe))
-                FallbackReason ??= T.Get("FirewallRequired");
-            else
+            progress(T.Format("ProgressLoad", label));
+            try
             {
-                progress(T.Format("ProgressLoad", label));
-                try
-                {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    timeout.CancelAfter(TimeSpan.FromMinutes(2));
-                    var part = await RunAsync(exe, model, wave, language, backend, () =>
-                        progress(T.Format("ProgressSpeech", label, index)), timeout.Token);
-                    if (part is not null)
-                        return new(part.Value.Text, label, part.Value.Language);
-                }
-                catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
-                catch (Exception error) when (!token.IsCancellationRequested &&
-                    error is Win32Exception or IOException or InvalidDataException or System.Text.Json.JsonException) { }
-                FallbackReason ??= T.Get("RyzenUnavailable");
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                timeout.CancelAfter(TimeSpan.FromMinutes(2));
+                var part = await RunAsync(exe, ModelFile, wave, language, backend, () =>
+                    progress(T.Format("ProgressSpeech", label, index)), timeout.Token, preferAccuracy);
+                if (part is not null)
+                    return new(part.Value.Text, label, part.Value.Language);
             }
-            backends.Dequeue();
+            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (Exception error) when (!token.IsCancellationRequested &&
+                error is Win32Exception or IOException or InvalidDataException or System.Text.Json.JsonException) { }
+            FallbackReason ??= T.Get("RyzenUnavailable");
         }
+        failedBackends.Add(backend);
         return null;
     }
 
@@ -91,7 +93,7 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
           message.EndsWith(" backend", StringComparison.Ordinal);
 
     private static async Task<(string Text, string Language)?> RunAsync(string exe, string model, string wave, string language,
-        string backend, Action active, CancellationToken token)
+        string backend, Action active, CancellationToken token, bool preferAccuracy)
     {
         var folder = Path.GetDirectoryName(wave)!;
         var prefix = $"asr-{Guid.NewGuid():N}";
@@ -101,9 +103,10 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardError = true, RedirectStandardOutput = true
         };
+        var candidates = preferAccuracy ? "5" : "1";
         foreach (var arg in new[] { "-m", Path.GetRelativePath(folder, model), "-f", Path.GetFileName(wave),
             "-l", language.Length == 0 ? "auto" : Language.SpeechCode(language),
-            "-bs", "1", "-bo", "1", "-nt", "-oj", "-of", prefix })
+            "-bs", candidates, "-bo", candidates, "-nt", "-oj", "-of", prefix })
             info.ArgumentList.Add(arg);
         // AMD's Windows NPU driver installs its XRT userspace runtime here on Ryzen AI PCs.
         var driver = Path.Combine(Environment.SystemDirectory, "AMD");
