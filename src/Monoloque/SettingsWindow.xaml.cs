@@ -46,6 +46,7 @@ public partial class SettingsWindow : Window
         TopBox.IsChecked = prefs.AlwaysOnTop;
         LoginBox.IsChecked = prefs.LaunchAtLogin;
         SoundsBox.IsChecked = prefs.Sounds;
+        AutomaticUpdatesBox.IsChecked = prefs.AutomaticUpdateChecks;
         ThemeBox.ItemsSource = new Choice[] { new("system", T.Get("System")), new("light", T.Get("Light")), new("dark", T.Get("Dark")) };
         ThemeBox.SelectedValue = prefs.Theme;
         UiBox.ItemsSource = new Choice[] { new("system", T.Get("System")), new("de", "Deutsch"), new("en", "English") };
@@ -157,6 +158,7 @@ public partial class SettingsWindow : Window
             AlwaysOnTop = TopBox.IsChecked == true,
             LaunchAtLogin = LoginBox.IsChecked == true,
             Sounds = SoundsBox.IsChecked == true,
+            AutomaticUpdateChecks = AutomaticUpdatesBox.IsChecked == true,
             Theme = ThemeBox.SelectedValue as string ?? "system",
             UiLanguage = UiBox.SelectedValue as string ?? "system",
             RecordShortcut = RecordKeyBox.Text.Trim(),

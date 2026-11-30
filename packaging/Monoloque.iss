@@ -42,6 +42,7 @@ Name: "{autoprograms}\Monoloque"; Filename: "{app}\Monoloque.exe"
 
 [Run]
 Filename: "{app}\Monoloque.exe"; Description: "{cm:LaunchProgram,Monoloque}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Monoloque.exe"; Parameters: "--updated"; WorkingDir: "{app}"; Flags: nowait runasoriginaluser; Check: IsMonoloqueUpdate
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Monoloque"; Flags: uninsdeletevalue
@@ -55,6 +56,8 @@ german.FirewallError=Die Windows-Firewallregel für Monoloque konnte nicht einge
 english.FirewallError=Setup could not create the Windows Firewall rule for Monoloque. Check the Windows Firewall service and approve the administrator prompt.
 german.FirewallRemoveError=Die Firewallregel für die entfernte Monoloque.exe ist noch vorhanden. Sie kann in der Windows Defender Firewall mit erweiterter Sicherheit entfernt werden.
 english.FirewallRemoveError=The firewall rule for the removed Monoloque.exe remains in place. You can remove it in Windows Defender Firewall with Advanced Security.
+german.UpdateWaitError=Monoloque konnte vor der Aktualisierung nicht beendet werden. Starte die Aktualisierung erneut, wenn die App geschlossen ist.
+english.UpdateWaitError=Monoloque has not closed. Start the update again once the app is closed.
 
 [Code]
 #if Arch == "arm64"
@@ -66,6 +69,46 @@ english.FirewallRemoveError=The firewall rule for the removed Monoloque.exe rema
 var
   CurrentRule: Integer;
   RemoveRuleOnFailure: array[0..{#LastRule}] of Boolean;
+
+function OpenProcessForWait(Access: Cardinal; InheritHandle: Integer; ProcessId: Cardinal): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Timeout: Cardinal): Cardinal;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function CloseProcessHandle(Handle: THandle): Integer;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function IsMonoloqueUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:MONOLOQUEUPDATE|0}') = '1');
+end;
+
+function WaitForMonoloqueToExit: Boolean;
+var
+  Value: String;
+  ProcessId: Int64;
+  ProcessHandle: THandle;
+begin
+  Result := True;
+  if not IsMonoloqueUpdate then Exit;
+  Value := ExpandConstant('{param:MONOLOQUEPID|}');
+  if Value = '' then Exit;
+
+  Result := False;
+  ProcessId := StrToInt64Def(Value, 0);
+  if (ProcessId <= 0) or (ProcessId > 4294967295) then Exit;
+
+  ProcessHandle := OpenProcessForWait($00100000, 0, Cardinal(ProcessId));
+  if ProcessHandle = 0 then begin
+    { ERROR_INVALID_PARAMETER means that the originating process already exited. }
+    Result := DLLGetLastError = 87;
+    Exit;
+  end;
+  try
+    Result := WaitForSingleObject(ProcessHandle, 30000) = 0;
+  finally
+    CloseProcessHandle(ProcessHandle);
+  end;
+end;
 
 function AppPath: String;
 begin
@@ -160,6 +203,10 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   I: Integer;
 begin
+  if not WaitForMonoloqueToExit then begin
+    Result := CustomMessage('UpdateWaitError');
+    Exit;
+  end;
   for I := 0 to {#LastRule} do begin
     CurrentRule := I;
     Result := PrepareRule;

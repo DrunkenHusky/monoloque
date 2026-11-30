@@ -94,6 +94,7 @@
             <CheckBox x:Name="TopBox" Content="{DynamicResource AlwaysOnTop}"/>
             <CheckBox x:Name="LoginBox" Content="{DynamicResource LaunchAtLogin}"/>
             <CheckBox x:Name="SoundsBox" Content="{DynamicResource Sounds}"/>
+            <CheckBox x:Name="AutomaticUpdatesBox" Content="{DynamicResource AutomaticUpdates}"/>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Theme}" Target="{Binding ElementName=ThemeBox}"/>
             <ComboBox x:Name="ThemeBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource UiLanguage}" Target="{Binding ElementName=UiBox}"/>

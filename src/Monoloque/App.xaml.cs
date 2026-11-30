@@ -13,6 +13,8 @@ internal static class Program
     {
         if (ModelSetup.IsHelperProcess)
             return ModelSetup.RunHostAsync(args).GetAwaiter().GetResult();
+        if (ReleaseUpdate.IsHelperProcess)
+            return UpdateHost.RunAsync(args).GetAwaiter().GetResult();
 
         var app = new App();
         app.InitializeComponent();
@@ -34,9 +36,10 @@ internal static class Program
             return Core.LocalPath.IsLocal(previews) ? AppPreviews.Export(previews) : 2;
 
         var background = args is ["--background"];
+        var updated = args is ["--updated"];
         var action = args.Length is 2 or 4 && args[0] == "--action" ? args[1] : null;
         var output = args.Length == 4 && args[2] == "--output" ? args[3] : null;
-        if (args.Length > 0 && !background &&
+        if (args.Length > 0 && !background && !updated &&
             (action is not ("show" or "start" or "stop" or "screenshot" or "send") ||
                 args.Length == 4 && (output is null || action != "send")))
             return 2;
@@ -71,11 +74,11 @@ internal static class Program
             // The named mutex and command pipe are per desktop session. Recovery data is
             // per user, including when the same account signs in through Remote Desktop.
             using var profile = Core.LocalPath.LockFile(Path.Combine(root, "profile.lock"));
-            var panel = new Panel(root);
+            var panel = new Panel(root, updated: updated);
             app.MainWindow = panel;
             panel.StartServices();
             if (!background)
-                panel.ShowPanel();
+                panel.ShowPanel(activate: updated);
             return app.Run();
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or

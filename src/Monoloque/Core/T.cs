@@ -8,6 +8,20 @@ internal static class T
     private static bool german = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de";
     private static readonly Dictionary<string, (string De, string En)> Strings = new()
     {
+        ["WhatsNew"] = ("Neuerungen", "What's new"),
+        ["Close"] = ("Schliessen", "Close"),
+        ["AutomaticUpdates"] = ("Automatisch nach Updates suchen", "Automatically check for updates"),
+        ["CheckForUpdates"] = ("Nach Updates suchen", "Check for updates"),
+        ["InstallVersion"] = ("Version {0} installieren…", "Install version {0}…"),
+        ["UpdateAvailable"] = ("Version {0} ist verfügbar. Starte die Installation über das Monoloque-Menü.", "Version {0} is available. Start installation from the Monoloque menu."),
+        ["UpdateCheckFailed"] = ("Die Update-Suche ist fehlgeschlagen. Versuche es später erneut.", "The update check failed. Try again later."),
+        ["UpdateCurrent"] = ("Monoloque ist auf dem neuesten Stand.", "Monoloque is up to date."),
+        ["UpdateBusy"] = ("Beende zuerst die Aufnahme, Verarbeitung oder Einstellungen.", "Finish recording, processing or editing settings first."),
+        ["UpdateConfirm"] = ("Monoloque {0} herunterladen und installieren? Die App startet danach neu. Der Verlauf dieser Sitzung wird dabei geleert.", "Download and install Monoloque {0}? The app will restart and clear this session's history."),
+        ["UpdateDownloading"] = ("Monoloque {0} wird heruntergeladen …", "Downloading Monoloque {0} …"),
+        ["UpdateVerifying"] = ("Installer wird geprüft …", "Verifying installer …"),
+        ["UpdateCancelled"] = ("Update abgebrochen.", "Update cancelled."),
+        ["UpdateFailed"] = ("Das Update konnte nicht vorbereitet werden. Versuche es später erneut.", "The update could not be prepared. Try again later."),
         ["Settings"] = ("Einstellungen", "Settings"),
         ["Hide"] = ("In den Infobereich minimieren", "Hide in notification area"),
         ["Show"] = ("Panel öffnen", "Open panel"),

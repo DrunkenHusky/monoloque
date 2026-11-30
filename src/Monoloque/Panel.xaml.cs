@@ -67,9 +67,11 @@ public partial class Panel : Window
     private Dictation? Selected => history.Count > 0 ? history[historyIndex] : null;
     private bool CanStart => !settingsOpen && !prompting && !closing && workCancellation is null && (phase is Phase.Idle or Phase.Ready);
 
-    internal Panel(string folder, bool forTests = false, LocalAi? inference = null)
+    internal Panel(string folder, bool forTests = false, LocalAi? inference = null, bool updated = false)
     {
         store = new(folder);
+        showUpgradeNotes = !forTests && (updated || store.HasSavedPreferences);
+        notesEnabled = !forTests;
         local = inference ?? new LocalAi(folder);
         pipeline = new(local, store);
         preferences = store.LoadPreferences();
@@ -151,12 +153,18 @@ public partial class Panel : Window
             Show();
         if (activate)
             Activate();
+        QueueReleaseNotes();
     }
 
     internal void StartServices()
     {
         new WindowInteropHelper(this).EnsureHandle();
         _ = Automation.ServeAsync(command => Dispatcher.InvokeAsync(() => HandleAutomationAsync(command)).Task.Unwrap(), lifetime.Token);
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!closing)
+                _ = CheckUpdatesPeriodicallyAsync(lifetime.Token);
+        }, DispatcherPriority.Background);
     }
 
     protected override void OnSourceInitialized(EventArgs e)
@@ -1320,6 +1328,10 @@ public partial class Panel : Window
         menu.Items.Add(T.Get("Show"), null, (_, _) => ShowPanel(activate: true));
         menu.Items.Add(T.Get("History"), null, (_, _) => ShowHistory());
         menu.Items.Add(T.Get("Settings"), null, async (_, _) => await SettingsAsync());
+        menu.Items.Add(T.Get("CheckForUpdates"), null, async (_, _) => await CheckUpdatesAsync(interactive: true));
+        if (availableUpdate is { } update)
+            menu.Items.Add(T.Format("InstallVersion", update.Version), null, async (_, _) => await InstallUpdateAsync(update));
+        menu.Items.Add(T.Get("WhatsNew"), null, (_, _) => ShowReleaseNotes());
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add(T.Get("Quit"), null, async (_, _) => await QuitAsync());
         tray.ContextMenuStrip?.Dispose();
