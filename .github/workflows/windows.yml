@@ -11,6 +11,10 @@ on:
         description: Run real local speech and translation on each native Windows runner
         type: boolean
         default: false
+      test_public_update:
+        description: Upgrade the CI build to the matching published stable release on Windows
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -110,6 +114,8 @@ jobs:
 
       - name: Install and exercise the published app on Windows
         shell: pwsh
+        env:
+          TEST_PUBLIC_UPDATE: ${{ inputs.test_public_update }}
         run: |
           function Assert-ProtectedExecutable([string] $program) {
             $rules = @(Get-NetFirewallRule -DisplayName "Monoloque Offline ($program)" -PolicyStore ActiveStore)
@@ -129,6 +135,9 @@ jobs:
           $setup = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
           if ($setup.ExitCode) { throw "Monoloque installation failed ($($setup.ExitCode))" }
           $binary = Join-Path $dir 'Monoloque.exe'
+          $updateHost = Join-Path $dir 'Monoloque.Update.exe'
+          $invalidUpdateRequest = Start-Process $updateHost -ArgumentList '--verify-offline-policy' -Wait -PassThru
+          if ($invalidUpdateRequest.ExitCode -ne 2) { throw 'The update helper accepted an app command' }
           Assert-ProtectedExecutable $binary
           if ($env:ARCH -eq 'x64') {
             foreach ($backend in 'npu', 'vulkan', 'translation') {
@@ -142,8 +151,49 @@ jobs:
           Disable-NetFirewallRule -DisplayName "Monoloque Offline ($binary)"
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode -ne 1) { throw 'App failed to reject missing outbound protection' }
-          $repair = Start-Process $exe -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""") -Wait -PassThru
-          if ($repair.ExitCode) { throw 'Installer failed to repair the original application rule' }
+          $staging = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'monoloque staged update')).FullName
+          if ($env:TEST_PUBLIC_UPDATE -eq 'true') {
+            $expected = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+            $checkLog = Join-Path $staging 'release.json'
+            $check = Start-Process $updateHost -ArgumentList '--check' -RedirectStandardOutput $checkLog -Wait -PassThru
+            $release = Get-Content $checkLog -Raw | ConvertFrom-Json
+            if ($check.ExitCode -or $release.Version -cne $expected) { throw "Expected public stable release $expected" }
+            $downloadLog = Join-Path $staging 'download.json'
+            $download = Start-Process $updateHost -ArgumentList @('--download', $expected) -RedirectStandardOutput $downloadLog -Wait -PassThru
+            $verified = Get-Content $downloadLog -Raw | ConvertFrom-Json
+            if ($download.ExitCode -or $verified.Version -cne $expected) { throw 'Could not stage the public installer' }
+            $update = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) "Monoloque/updates/Monoloque-$expected-win-$env:ARCH-setup.exe"
+            if ([IO.Path]::GetFullPath($update) -ne $verified.Path -or (Get-FileHash $update).Hash -ne $verified.Sha256) {
+              throw 'Invalid staged public installer checksum or path'
+            }
+          } else {
+            $update = (Copy-Item $exe -Destination $staging -PassThru).FullName
+          }
+          $updateLog = Join-Path $staging 'setup.log'
+          $guard = [IO.File]::Open($update, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+          try {
+            $repair = Start-Process $update -ArgumentList @('/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/DIR=""$dir""", '/MONOLOQUEUPDATE=1', "/MONOLOQUEPID=$($test.Id)", "/LOG=""$updateLog""") -PassThru
+          } finally { $guard.Dispose() }
+          # -Wait also waits for descendants. The freshly restarted app is meant to stay running.
+          if (!$repair.WaitForExit(120000) -or $repair.ExitCode) {
+            if (Test-Path $updateLog) { Get-Content $updateLog -Tail 30 }
+            throw 'Staged silent update failed'
+          }
+          $deadline = [DateTime]::UtcNow.AddSeconds(30)
+          do {
+            $restarted = @(Get-Process Monoloque -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary })
+            if ($restarted.Count) { break }
+            Start-Sleep -Milliseconds 250
+          } while ([DateTime]::UtcNow -lt $deadline)
+          if ($restarted.Count -ne 1) {
+            if (Test-Path $updateLog) { Get-Content $updateLog -Tail 30 }
+            throw 'The staged update did not restart exactly one Monoloque process'
+          }
+          if ($env:TEST_PUBLIC_UPDATE -eq 'true' -and ((Get-Item $binary).VersionInfo.ProductVersion -split '\+',2)[0] -cne $expected) {
+            throw 'The application did not upgrade to the published version'
+          }
+          Stop-Process -InputObject $restarted -Force
+          $restarted | Wait-Process -Timeout 10
           Assert-ProtectedExecutable $binary
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode) { throw 'App failed to recognize its installed firewall rule' }

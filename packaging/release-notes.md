@@ -1,9 +1,8 @@
-Monoloque 0.4.2 für Windows 11 ab 24H2
+Monoloque 0.5.0 für Windows 11 ab 24H2
 
-- Beim Stoppen lässt sich das Sofort-Diktat bereits während der Aufbereitung abbrechen. Wiederhergestellte Sofort-Diktate bleiben im Verlauf. Ältere Aufnahmen ohne gespeicherten Modus werden beim Wiederholen ebenfalls nur im Verlauf abgelegt.
-- Excel bindet das fokussierte Arbeitsblatt als Diktatziel. Der Verlauf behält die Auswahl, wenn ein weiteres Diktat fertig wird.
-- Wiederherstellbare Importe bleiben auch bei einer vorübergehend nicht verfügbaren Quelle gespeichert. Die Einstellungen behalten ein getrenntes Mikrofon und lassen sich bei einem belegten, unveränderten Kürzel speichern.
-- AMD-Downloads haben auch während der Dateiübertragung ein Zeitlimit. Die Einrichtung kann eine verfügbare lokale Modellvariante verwenden, wenn die andere ausfällt.
-- Die lokale Schnittstelle bleibt nach einem fehlgeschlagenen Aufruf verfügbar. Der Installer behält die Firewallsperre für verbleibende Programmdateien bei.
+- Monoloque sucht beim Start und danach täglich nach stabilen Updates. Du kannst die automatische Suche unter **Einstellungen → Panel** ausschalten oder im Infobereich manuell suchen.
+- Nach deiner Bestätigung lädt Monoloque den passenden Windows-Installer herunter, prüft seine SHA-256-Summe und startet nach der Installation neu.
+- Beim ersten sichtbaren Start nach einem Versionswechsel zeigt Monoloque einmalig die **Neuerungen**. Du kannst sie später im Menü im Infobereich erneut öffnen.
+- Diktat, Übersetzung und deine LLM-Einstellungen bleiben lokal. Der separate Update-Helfer fragt die öffentliche Versionsliste auf GitHub ab.
 
-Für Intel- und AMD-PCs wähle den x64-Installer. Für Windows auf ARM gibt es den ARM64-Installer. Die SHA-256-Dateien stehen neben den Installern.
+Wenn du Monoloque 0.4.2 oder älter verwendest, installiere 0.5.0 einmal aus den Release-Dateien. Danach kannst du Updates direkt aus Monoloque installieren.

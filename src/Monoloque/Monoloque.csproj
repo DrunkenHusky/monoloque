@@ -18,6 +18,7 @@
     <PackageReference Include="Microsoft.AI.Foundry.Local.WinML" Version="1.2.4" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.AI.Foundry.Local.Core.WinML" Version="1.2.4" GeneratePathProperty="true" />
     <EmbeddedResource Include="../../.github/fixtures/diktatfrage.wav" LogicalName="Monoloque.SpeechCheck.wav" />
+    <EmbeddedResource Include="../../packaging/release-notes.md" LogicalName="Monoloque.ReleaseNotes.md" />
     <PackageReference Include="NAudio.Wasapi" Version="2.2.1" />
   </ItemGroup>
   <ItemGroup>
@@ -28,12 +29,15 @@
           Condition="Exists('$(PkgMicrosoft_AI_Foundry_Local_WinML)/LICENSE.txt')"
           Link="LICENSE-Foundry-SDK.txt" CopyToPublishDirectory="Always" />
   </ItemGroup>
-  <!-- Both hosts use the same managed assembly. Only the setup host can download models. -->
-  <Target Name="CopyModelSetupHost" AfterTargets="Build" Condition="Exists('$(TargetDir)Monoloque.exe')">
+  <!-- All hosts use the same assembly. The separate executable paths keep the app offline. -->
+  <Target Name="CopyNetworkHosts" AfterTargets="Build" Condition="Exists('$(TargetDir)Monoloque.exe')">
     <Copy SourceFiles="$(TargetDir)Monoloque.exe" DestinationFiles="$(TargetDir)Monoloque.ModelSetup.exe"
           SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)Monoloque.exe" DestinationFiles="$(TargetDir)Monoloque.Update.exe"
+          SkipUnchangedFiles="true" />
   </Target>
-  <Target Name="PublishModelSetupHost" AfterTargets="Publish">
+  <Target Name="PublishNetworkHosts" AfterTargets="Publish">
     <Copy SourceFiles="$(PublishDir)/Monoloque.exe" DestinationFiles="$(PublishDir)/Monoloque.ModelSetup.exe" />
+    <Copy SourceFiles="$(PublishDir)/Monoloque.exe" DestinationFiles="$(PublishDir)/Monoloque.Update.exe" />
   </Target>
 </Project>

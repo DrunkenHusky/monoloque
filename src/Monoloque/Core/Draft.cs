@@ -30,6 +30,7 @@ internal sealed record Preferences
     public int MaxMinutes { get; set; } = 15;
     public bool AlwaysOnTop { get; set; } = true;
     public bool LaunchAtLogin { get; set; }
+    public bool AutomaticUpdateChecks { get; set; } = true;
     public bool Sounds { get; set; }
     public string Theme { get; set; } = "system";
     public string UiLanguage { get; set; } = "system";
@@ -47,6 +48,7 @@ internal sealed record Preferences
     public string Context { get; set; } = "";
     public string ScreenshotNote { get; set; } = "";
     public bool EnableAutomation { get; set; }
+    public string LastSeenRelease { get; set; } = "";
     public double? Left { get; set; }
     public double? Top { get; set; }
 }
@@ -132,6 +134,8 @@ internal sealed class DraftStore(string root)
         TryDelete(Path.Combine(root, "preferences.json.tmp"));
         return Read<Preferences>(CheckedPath("preferences.json")) ?? new();
     }
+
+    public bool HasSavedPreferences => File.Exists(CheckedPath("preferences.json"));
 
     public void SavePreferences(Preferences value) => Write(CheckedPath("preferences.json"), value);
 

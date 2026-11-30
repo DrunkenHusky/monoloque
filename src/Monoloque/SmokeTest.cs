@@ -49,6 +49,8 @@ internal static class SmokeTest
             preflight.GetAwaiter().GetResult();
             VerifyClipboardPrivacy(panel, root);
             VerifyHistorySelection();
+            VerifyWhatsNew();
+            UpdateVerification.Run();
             settings.Close();
             panel.Hide();
             Check(!defaults.AllowMicrophone && !defaults.AllowScreenshots && !defaults.IncludeClipboard &&
@@ -610,6 +612,20 @@ internal static class SmokeTest
                 "Removing a selected history item does not select a different transcript for copying");
         }
         finally { window.Close(); }
+    }
+
+    private static void VerifyWhatsNew()
+    {
+        var baseline = new Version(0, 5, 0, 0);
+        Check(WhatsNewWindow.IsUnseenVersion(baseline, "") &&
+            WhatsNewWindow.IsUnseenVersion(baseline, "0.4.2") &&
+            !WhatsNewWindow.IsUnseenVersion(baseline, "0.5.0") &&
+            !WhatsNewWindow.IsUnseenVersion(baseline, "0.5.1"),
+            "Release notes distinguish first launch, upgrade, repeated launch and downgrade");
+
+        var notes = new WhatsNewWindow("0.5.0");
+        try { Check(!string.IsNullOrWhiteSpace(notes.Changes.Text), "Release notes are bundled in the installed assembly"); }
+        finally { notes.Close(); }
     }
 
     private static void VerifyHotkeys()
