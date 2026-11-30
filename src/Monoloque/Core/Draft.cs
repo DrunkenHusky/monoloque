@@ -8,8 +8,24 @@ namespace Monoloque.Core;
 
 internal sealed record WritingAction
 {
+    internal const string EmailName = "E-Mail";
+    internal const string EmailPrompt =
+        "Formuliere eine versandfertige E-Mail. Liegt bereits eine ausformulierte Nachricht vor, bewahre ihren Wortlaut, Ton und Aufbau. " +
+        "Korrigiere Grammatik und einzelne Hörfehler, wenn das gemeinte Wort aus dem Satz eindeutig hervorgeht. " +
+        "Übernimm mehrdeutige Stellen wörtlich. Bewahre Namen, Beträge, Fristen, rechtliche Begriffe, Verneinungen, Zusagen und Unterschrift. " +
+        "Behandle einleitende Arbeitsanweisungen und Hintergrundinformationen als Kontext für die eigentliche Nachricht. " +
+        "Gib die E-Mail als Klartext mit echten Absatzumbrüchen aus.";
+    internal const string PreviousEmailPrompt =
+        "Formuliere eine kurze, versandfertige E-Mail. Falls die Notizen bereits eine Anrede und den Wortlaut enthalten, übernimm diese Nachricht und korrigiere nur Grammatik und erkennbare Versprecher. Vorangehende Anweisungen und Hintergrund gehören nicht in die E-Mail. Behalte Sprecher, Empfänger, Namen, Fristen und Unterschrift bei. Erfinde keine Details.";
+
     public string Name { get; set; } = "";
     public string Prompt { get; set; } = "";
+
+    internal void UpgradeBuiltInPrompt()
+    {
+        if (Name == EmailName && Prompt == PreviousEmailPrompt)
+            Prompt = EmailPrompt;
+    }
 }
 
 internal sealed record Preferences
@@ -17,12 +33,12 @@ internal sealed record Preferences
     public string Language { get; set; } = "";
     public string TargetLanguage { get; set; } = "";
     public bool MediumSpeech { get; set; }
-    public bool AllowCpuTranslation { get; set; } = !RyzenSpeech.IsRyzenAi;
+    public bool AllowCpuTranslation { get; set; } = true;
     public bool SpokenBreaks { get; set; } = true;
     public string PersonalStyle { get; set; } = "";
     public List<WritingAction> WritingActions { get; set; } =
     [
-        new() { Name = "E-Mail", Prompt = "Formuliere eine kurze, versandfertige E-Mail. Falls die Notizen bereits eine Anrede und den Wortlaut enthalten, übernimm diese Nachricht und korrigiere nur Grammatik und erkennbare Versprecher. Vorangehende Anweisungen und Hintergrund gehören nicht in die E-Mail. Behalte Sprecher, Empfänger, Namen, Fristen und Unterschrift bei. Erfinde keine Details." },
+        new() { Name = WritingAction.EmailName, Prompt = WritingAction.EmailPrompt },
         new() { Name = "Text überarbeiten", Prompt = "Polish the dictated text. Keep its perspective, tone, facts and structure. Correct grammar and punctuation." }
     ];
     public bool Polish { get; set; }
@@ -132,7 +148,10 @@ internal sealed class DraftStore(string root)
         TryDelete(Path.Combine(root, "openai-key"));
         TryDelete(Path.Combine(root, "openai-key.tmp"));
         TryDelete(Path.Combine(root, "preferences.json.tmp"));
-        return Read<Preferences>(CheckedPath("preferences.json")) ?? new();
+        var preferences = Read<Preferences>(CheckedPath("preferences.json")) ?? new();
+        foreach (var action in preferences.WritingActions)
+            action.UpgradeBuiltInPrompt();
+        return preferences;
     }
 
     public bool HasSavedPreferences => File.Exists(CheckedPath("preferences.json"));
@@ -144,6 +163,7 @@ internal sealed class DraftStore(string root)
         var draft = Read<Draft>(PendingPath);
         if (draft is null)
             return null;
+        draft.Action?.UpgradeBuiltInPrompt();
         draft.Screenshots.RemoveAll(file => !LocalPath.IsLocal(file));
         // An imported file may be temporarily unavailable. The pipeline checks
         // its path again before reading any audio on retry.

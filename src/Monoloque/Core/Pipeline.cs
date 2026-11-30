@@ -15,7 +15,8 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
 
             progress(T.Get("ProgressAudio"));
             var files = AudioFiles.Segment(draft.ImportedFile ?? store.RecordingInput(draft), work, token);
-            var spoken = await local.TranscribeAsync(files, draft.Language, progress, token, draft.MediumSpeech);
+            var spoken = await local.TranscribeAsync(files, draft.Language, progress, token, draft.MediumSpeech,
+                preferAccuracy: draft.Action is not null);
 
             string? notice = null;
             var result = spoken.Text;
@@ -44,7 +45,7 @@ internal sealed class Pipeline(LocalAi local, DraftStore store)
                 draft.IncludeClipboard ? draft.CopiedItems.ToArray() : [],
                 draft.Screenshots.Where(LocalPath.IsLocal).Where(File.Exists).ToArray(), prefs.ScreenshotNote,
                 textEngine is null ? spoken.Engine : spoken.Engine + " · " + textEngine, notice)
-            { Original = textEngine is null ? null : spoken.Text };
+            { Original = draft.Action is not null || textEngine is not null ? spoken.Text : null };
         }
         finally
         {

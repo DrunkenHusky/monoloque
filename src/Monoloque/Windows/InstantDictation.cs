@@ -18,6 +18,7 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
     {
         public long Start { get; } = start;
         public long End { get; set; } = start;
+        public long LastSound { get; set; } = start;
         public long Checked { get; set; } = start;
         public bool Closed { get; set; }
         public string Language { get; set; } = "";
@@ -38,7 +39,7 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
     private readonly bool localSession = Desktop.CanUseLocalClipboard;
     private bool missed;
 
-    public void Tick(long position)
+    public void Tick(long position, float level = 0)
     {
         if (failure is not null || cancel.IsCancellationRequested) return;
         if (current is null || Environment.TickCount64 - lastProbe >= 180)
@@ -47,13 +48,20 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
             ObserveTarget(position, localSession ? DictationDestination.Capture() : null);
         }
         current!.End = position;
-        if (position - current.Start >= 14L * rate)
+        if (level >= 0.018f)
+            current.LastSound = position;
+        var keyboard = current.Visit.Target?.SupportsRevisions == false;
+        if (ShouldCloseSpan(position - current.Start, position - current.LastSound, current.LastSound > current.Start, rate, keyboard))
         {
             current.Closed = true;
             Start(position, current.Visit);
         }
         if (job.IsCompleted) job = PumpAsync(final: false);
     }
+
+    internal static bool ShouldCloseSpan(long length, long quiet, bool heard, int rate, bool keyboard) =>
+        length >= 14L * rate || keyboard && heard &&
+        (length >= 5L * rate || length >= rate && quiet >= rate * 4L / 5);
 
     internal void ObserveTarget(long position, DictationDestination? destination)
     {
@@ -103,7 +111,8 @@ internal sealed class InstantDictation(LocalAi ai, DraftStore store, Draft draft
                     waiting.Dequeue();
                     continue;
                 }
-                if (!closed && end - piece.Checked < rate * 2L) break;
+                if (!closed && (piece.Visit.Target?.SupportsRevisions == false || end - piece.Checked < rate * 2L))
+                    break;
                 progress?.Invoke(T.Get("ProgressAudio"));
                 var decoded = await Task.Run(() => DecodeAsync(piece.Start, end, closed, piece.Language, progress, cancel.Token), cancel.Token);
                 cancel.Token.ThrowIfCancellationRequested();

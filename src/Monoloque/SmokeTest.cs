@@ -88,6 +88,12 @@ internal static class SmokeTest
             var saved = store.LoadPreferences();
             Check(saved.PersonalStyle == migrated.PersonalStyle && saved.WritingActions.Single().Prompt == "Verfasse eine Notiz",
                 "Personal style and writing prompts survive a restart");
+            var oldEmail = new WritingAction { Name = WritingAction.EmailName, Prompt = WritingAction.PreviousEmailPrompt };
+            var customEmail = new WritingAction { Name = WritingAction.EmailName, Prompt = "Meine eigene E-Mail-Vorlage" };
+            store.SavePreferences(migrated with { WritingActions = [oldEmail, customEmail] });
+            var emailActions = store.LoadPreferences().WritingActions;
+            Check(emailActions[0].Prompt == WritingAction.EmailPrompt && emailActions[1].Prompt == customEmail.Prompt,
+                "Only the earlier built-in email prompt migrates");
             Check(store.LoadPreferences().Context == migrated.Context &&
                 !System.Text.Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(root, "preferences.json")))
                     .Contains(migrated.Context), "Protected preferences round trip");
@@ -143,6 +149,7 @@ internal static class SmokeTest
             VerifyPrivateRecording(root, audio, format);
             VerifyLiveWindow(root, audio);
             VerifyCellSwitchAndCorrection();
+            VerifyWordAndKeyboard();
             store.Complete(draft);
             Check(store.LoadDraft() is null && !File.Exists(store.AudioPath(draft)), "Successful capture cleanup");
             var sourceFolder = Directory.CreateDirectory(Path.Combine(root, "temporary-source"));
@@ -346,6 +353,67 @@ internal static class SmokeTest
         b.HasFormula = true;
         Check(!second.Replace("Freitag", "Samstag") && DictationDestination.BindExcelCell((IntPtr)42, b) is null,
             "Preserve formulas created during dictation");
+    }
+
+    private static void VerifyWordAndKeyboard()
+    {
+        var document = new TestWordDocument("Vor Danach\r");
+        var view = new TestWordView(new TestWordSelection(document, 4));
+        bool focused = true;
+        var target = DictationDestination.BindWordCaret((IntPtr)42, view, () => focused);
+        Check(target?.Replace("", "Alpha ") == true && document.Text == "Vor Alpha Danach\r",
+            "Word inserts at the active caret without replacing neighboring text");
+        Check(target!.Replace("Alpha ", "Beta\r\n") && document.Text == "Vor Beta\rDanach\r",
+            "Word revises only its own text and preserves a requested paragraph break");
+        focused = false;
+        Check(!target.Replace("Beta\r\n", "Gamma") && document.Text == "Vor Beta\rDanach\r",
+            "Word preserves text when the original pane loses focus");
+        view.Selection.End++;
+        Check(DictationDestination.BindWordCaret((IntPtr)42, view, () => true) is null,
+            "Word never binds a nonempty selection");
+
+        Check(KeyboardDestination.PrintableText("Grüsse\r\n🙂\tText\b") == "Grüsse 🙂 Text",
+            "Keyboard fallback emits characters without Enter, Tab or Backspace");
+        Check(InstantDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: true) &&
+            !InstantDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: false),
+            "A short pause finalizes a keyboard section but keeps normal revisions");
+    }
+
+    internal sealed class TestWordView(TestWordSelection selection)
+    {
+        public TestWordSelection Selection { get; } = selection;
+    }
+
+    internal sealed class TestWordSelection(TestWordDocument document, int position)
+    {
+        public int Type => 1;
+        public int StoryType => 1;
+        public TestWordDocument Document { get; } = document;
+        public int Start { get; set; } = position;
+        public int End { get; set; } = position;
+        public void SetRange(int start, int end) { Start = start; End = end; }
+    }
+
+    internal sealed class TestWordDocument(string text)
+    {
+        public string Text { get; set; } = text;
+        public bool ReadOnly => false;
+        public int ProtectionType => -1;
+        public bool TrackRevisions => false;
+        public TestWordRange Content => Range(0, Text.Length);
+        public TestWordRange Range(int start, int end) => new(this, start, end);
+    }
+
+    internal sealed class TestWordRange(TestWordDocument document, int start, int end)
+    {
+        public int Start => start;
+        public int End => end;
+        public string Text
+        {
+            get => document.Text[Start..End];
+            set => document.Text = document.Text[..Start] + value + document.Text[End..];
+        }
+        public void InsertAfter(string text) => document.Text = document.Text.Insert(End, text);
     }
 
     private static void VerifyInstantDictation(LocalAi local, string firstAudio, string secondAudio, Action<string> progress)

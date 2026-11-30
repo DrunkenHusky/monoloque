@@ -10,6 +10,7 @@ namespace Monoloque.Windows;
 internal abstract class DictationDestination(string key)
 {
     public string Key { get; } = key;
+    internal virtual bool SupportsRevisions => true;
     public abstract bool Matches(DictationDestination? observed, string inserted);
     public abstract bool Replace(string previous, string next);
 
@@ -20,18 +21,56 @@ internal abstract class DictationDestination(string key)
             var hwnd = GetForegroundWindow();
             var thread = GetWindowThreadProcessId(hwnd, out var process);
             if (process == 0 || process == Environment.ProcessId) return null;
-            if (ClassName(hwnd) == "XLMAIN") return ExcelCell.Capture(hwnd, thread);
+            var windowClass = ClassName(hwnd);
+            if (windowClass == "XLMAIN") return ExcelCell.Capture(hwnd, thread);
+            if (windowClass == "OpusApp")
+            {
+                try
+                {
+                    if (CaptureWordCaret(hwnd, thread) is { } word)
+                        return word;
+                }
+                catch (Exception error) when (Unavailable(error)) { }
+            }
             var element = AutomationElement.FocusedElement;
             if (element is null || element.Current.ProcessId != process || element.Current.IsPassword ||
-                !element.Current.HasKeyboardFocus || !element.Current.IsEnabled ||
-                element.Current.ControlType != ControlType.Edit) return null;
-            return PlainField.Capture(element);
+                !element.Current.HasKeyboardFocus || !element.Current.IsEnabled) return null;
+            if (element.Current.ControlType == ControlType.Edit && PlainField.Capture(element) is { } field)
+                return field;
+            return KeyboardDestination.TryBind(hwnd, element);
         }
         catch (Exception e) when (Unavailable(e)) { return null; }
     }
 
     internal static DictationDestination? BindExcelCell(IntPtr window, object? candidate) =>
         candidate is null ? null : ExcelCell.Bind(window, candidate);
+
+    internal static DictationDestination? BindWordCaret(IntPtr pane, object? candidate, Func<bool> viewFocused) =>
+        candidate is null ? null : WordDestination.Bind(pane, candidate, viewFocused);
+
+    private static DictationDestination? CaptureWordCaret(IntPtr window, uint thread)
+    {
+        var pane = FocusedWordPane(window, thread);
+        if (pane == IntPtr.Zero)
+            return null;
+        // Office exposes the Word.Window object from the document pane.
+        var dispatch = new Guid("00020400-0000-0000-C000-000000000046");
+        if (AccessibleObjectFromWindow(pane, 0xfffffff0, ref dispatch, out var native) != 0)
+            return null;
+        return BindWordCaret(pane, native,
+            () => GetForegroundWindow() == window && FocusedWordPane(window, thread) == pane);
+    }
+
+    private static IntPtr FocusedWordPane(IntPtr window, uint thread)
+    {
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (!GetGUIThreadInfo(thread, ref info) || info.Active != window || !IsChild(window, info.Focus))
+            return IntPtr.Zero;
+        for (var focus = info.Focus; focus != IntPtr.Zero && focus != window; focus = GetParent(focus))
+            if (ClassName(focus) == "_WwG")
+                return focus;
+        return IntPtr.Zero;
+    }
 
     internal static bool Unavailable(Exception e) => e is COMException or InvalidOperationException or
         ElementNotAvailableException or UnauthorizedAccessException or NotSupportedException or RuntimeBinderException or ArgumentException;
@@ -171,6 +210,7 @@ internal abstract class DictationDestination(string key)
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int count);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr window);
     [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
         [MarshalAs(UnmanagedType.IDispatch)] out object result);
