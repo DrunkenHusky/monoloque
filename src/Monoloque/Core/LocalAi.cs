@@ -9,19 +9,17 @@ internal sealed record SpeechPart(string Text, string Engine, string Language);
 
 internal sealed class LocalAi(string dataFolder) : IDisposable
 {
-    internal const string SpeechModel = "whisper-small";
     internal const string TextModel = "qwen2.5-1.5b";
     private readonly Dictionary<string, IModel> loaded = new();
     private readonly HashSet<string> failedVariants = [];
     private readonly HashSet<(string Alias, DeviceType Device)> unavailableDevices = [];
     private readonly SemaphoreSlim modelGate = new(1);
     internal int LoadedModels => loaded.Count;
-    private string SpeechPrepared => Path.Combine(dataFolder, "whisper-prepared");
 
-    public async Task<string> PrepareAsync(bool includeText, Action<string> progress, CancellationToken token)
+    public async Task<string> PrepareTextAsync(Action<string> progress, CancellationToken token)
     {
         if (!ModelSetup.IsHelperProcess)
-            throw new InvalidOperationException(T.Format("LocalModelUnavailable", SpeechModel));
+            throw new InvalidOperationException(T.Format("LocalModelUnavailable", TextModel));
 
         var manager = await InitializeAsync(provisioning: true, token);
         progress(T.Get("ProgressProviders"));
@@ -34,11 +32,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         catch (FoundryLocalException) { token.ThrowIfCancellationRequested(); }
 
         var catalog = await manager.GetCatalogAsync(token);
-        var speech = await PrepareModelAsync(catalog, SpeechModel, progress, token);
-        File.WriteAllText(SpeechPrepared, speech.Id);
-        return includeText
-            ? $"{Label(speech)} · {Label(await PrepareModelAsync(catalog, TextModel, progress, token))}"
-            : Label(speech);
+        return Label(await PrepareModelAsync(catalog, TextModel, progress, token));
     }
 
     private static async Task<IModel> PrepareModelAsync(ICatalog catalog, string alias, Action<string> progress, CancellationToken token)
@@ -104,20 +98,19 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     }
 
     // Inspect installed files without loading model weights, opening the microphone or provisioning.
-    public async Task<(bool Speech, bool Translation)> CheckInstallationAsync(bool medium, bool inspectTranslation, bool allowCpuTranslation, CancellationToken token, bool automaticLanguage = false)
+    public async Task<(bool Speech, bool Translation)> CheckInstallationAsync(
+        bool inspectTranslation, bool allowCpuTranslation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         OfflinePolicy.RequireProtection();
-        var native = CreateSpeechSession(medium);
-        var nativeSpeech = native?.HasProtectedWorker() == true;
-        var speech = nativeSpeech;
-        var translation = inspectTranslation && native is not null && VulkanTranslation.Installed(dataFolder) &&
-            OfflinePolicy.IsProtected(VulkanTranslation.Worker);
-        if (speech && (translation || !inspectTranslation)) return (true, translation);
+        var speech = CreateSpeechSession().HasProtectedWorker();
+        if (!speech || !inspectTranslation) return (speech, false);
+        if (WhisperSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder) && OfflinePolicy.IsProtected(VulkanTranslation.Worker))
+            return (true, true);
 
         var cacheRoot = Path.Combine(dataFolder, "ai");
         if (!LocalPath.IsLocal(cacheRoot)) throw new IOException(T.Get("LocalDataRequired"));
-        if (!Directory.Exists(cacheRoot)) return (speech, translation);
+        if (!Directory.Exists(cacheRoot)) return (true, false);
         try
         {
             var manager = await InitializeAsync(provisioning: false, token);
@@ -125,27 +118,16 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             foreach (var model in await catalog.GetCachedModelsAsync(token))
             {
                 token.ThrowIfCancellationRequested();
-                if ((model.Alias != SpeechModel || speech) && (model.Alias != TextModel || !inspectTranslation || translation))
-                    continue;
-                if (medium && model.Alias == SpeechModel) continue;
-                if (model.Alias == TextModel && !allowCpuTranslation && !Accelerated(model))
-                    continue;
-                if (await HasLocalModelAsync(model, token))
-                {
-                    if (model.Alias == SpeechModel) speech = true;
-                    else translation = true;
-                }
-                if (speech && (translation || !inspectTranslation)) break;
+                if (model.Alias == TextModel && (allowCpuTranslation || Accelerated(model)) &&
+                    await HasLocalModelAsync(model, token))
+                    return (true, true);
             }
         }
-        catch (FoundryLocalException) when (nativeSpeech && !token.IsCancellationRequested)
+        catch (FoundryLocalException) when (!token.IsCancellationRequested)
         {
-            // Speech can still use the protected native worker even if Foundry text inventory fails.
+            // Speech uses a separate worker and still works if the text inventory is unavailable.
         }
-        token.ThrowIfCancellationRequested();
-        if (automaticLanguage && speech && !nativeSpeech && !SpeechLanguage.Installed)
-            throw new InvalidOperationException(T.Get("LanguageDetectorMissing"));
-        return (speech, translation);
+        return (true, false);
     }
 
     private static async Task<bool> HasLocalModelAsync(IModel model, CancellationToken token)
@@ -184,7 +166,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         return hasWeights;
     }
 
-    public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token, bool medium = false)
+    public async Task<string> VerifySpeechAsync(Action<string> progress, CancellationToken token)
     {
         var folder = Path.Combine(dataFolder, $"processing-{Guid.NewGuid():N}");
         if (!LocalPath.IsLocal(folder)) throw new IOException(T.Get("LocalDataRequired"));
@@ -196,7 +178,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
             using (var output = File.Create(file))
                 await sample.CopyToAsync(output, token);
             var start = System.Diagnostics.Stopwatch.StartNew();
-            var result = await TranscribeAsync([file], "de", progress, token, medium);
+            var result = await TranscribeAsync([file], "de", progress, token);
             if (!result.Text.Contains("dich", StringComparison.OrdinalIgnoreCase) ||
                 !result.Text.Contains("erzähl", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException(T.Get("SpeechCheckFailed"));
@@ -209,51 +191,31 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         }
     }
 
-    internal RyzenSpeech? CreateSpeechSession(bool medium) => RyzenSpeech.IsRyzenAi ? new RyzenSpeech(dataFolder, medium) : null;
+    internal WhisperSpeech CreateSpeechSession() => new(dataFolder);
 
     public async Task<SpeechPart> TranscribeAsync(
         IEnumerable<string> files, string language, Action<string> progress, CancellationToken token,
-        bool medium = false, RyzenSpeech? session = null, bool preferAccuracy = false)
+        WhisperSpeech? session = null, bool preferAccuracy = false)
     {
         OfflinePolicy.RequireProtection();
         var parts = new List<string>();
         var engines = new List<string>();
         var languages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var native = session ?? CreateSpeechSession(medium);
+        var native = session ?? CreateSpeechSession();
+        var backends = WhisperSpeech.AvailableBackends;
         var index = 0;
         foreach (var file in files)
         {
             token.ThrowIfCancellationRequested();
             index++;
-            var source = language;
-            async Task<SpeechPart> ReadFoundry(IModel model)
+            SpeechPart? part = null;
+            foreach (var backend in backends)
             {
-                if (source.Length == 0)
-                {
-                    progress(T.Get("ProgressLanguage"));
-                    source = SpeechLanguage.Detect(file, token);
-                }
-                var client = await model.GetAudioClientAsync(token);
-                client.Settings.Language = Language.SpeechCode(source);
-                client.Settings.Temperature = 0;
-                var engine = Label(model);
-                progress(T.Format("ProgressSpeech", engine, index));
-                var response = await client.TranscribeAudioAsync(file, token);
-                return new SpeechPart(response.Text, engine, source);
+                part = await native.TryAsync(backend, file, language, index, progress, token, preferAccuracy);
+                if (part is not null) break;
             }
-
-            Task<SpeechPart?> TryFoundry(DeviceType device) =>
-                source.Length == 0 && !SpeechLanguage.Installed
-                    ? Task.FromResult<SpeechPart?>(null)
-                    : TryAcceleratedModelAsync(SpeechModel, device, progress, token, ReadFoundry);
-
-            var part = native is null
-                ? await UseModelAsync(SpeechModel, progress, token, ReadFoundry)
-                : await native.TryAsync("npu", file, language, index, progress, token, preferAccuracy)
-                    ?? await TryFoundry(DeviceType.NPU)
-                    ?? await native.TryAsync("vulkan", file, language, index, progress, token, preferAccuracy)
-                    ?? await TryFoundry(DeviceType.GPU)
-                    ?? await UseModelAsync(SpeechModel, progress, token, ReadFoundry, DeviceType.CPU);
+            if (part is null)
+                throw new InvalidOperationException(native.FallbackReason ?? T.Format("LocalModelUnavailable", WhisperSpeech.Name));
             if (!string.IsNullOrWhiteSpace(part.Text))
             {
                 parts.Add(part.Text.Trim());
@@ -266,7 +228,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         if (parts.Count == 0)
             throw new InvalidDataException(T.Get("NoSpeech"));
         var engineLabel = string.Join(" / ", engines);
-        return new(string.Join(" ", parts), native?.FallbackReason is { } reason ? engineLabel + " · " + reason : engineLabel,
+        return new(string.Join(" ", parts), native.FallbackReason is { } reason ? engineLabel + " · " + reason : engineLabel,
             languages.Count > 1 ? "mul" : languages.FirstOrDefault() ?? "");
     }
 
@@ -277,7 +239,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     {
         OfflinePolicy.RequireProtection();
         string engine = "";
-        var tryVulkan = RyzenSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder);
+        var tryVulkan = WhisperSpeech.IsRyzenAi && VulkanTranslation.Installed(dataFolder);
         async Task<string> Generate(string instruction, string transcript)
         {
             async Task<string> ReadFoundry(IModel model)
@@ -432,8 +394,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
         {
             var appData = Path.Combine(dataFolder, "ai");
             var logs = Path.Combine(dataFolder, provisioning ? "setup-logs" : "inference-logs");
-            if (!LocalPath.IsLocal(Path.Combine(appData, "cache", "models")) || !LocalPath.IsLocal(logs) ||
-                !LocalPath.IsLocal(SpeechPrepared))
+            if (!LocalPath.IsLocal(Path.Combine(appData, "cache", "models")) || !LocalPath.IsLocal(logs))
                 throw new IOException(T.Get("LocalDataRequired"));
             Environment.SetEnvironmentVariable("ORT_DISABLE_TELEMETRY", "1");
             Environment.SetEnvironmentVariable("ORT_TELEMETRY_DISABLED", "1");
@@ -464,7 +425,7 @@ internal sealed class LocalAi(string dataFolder) : IDisposable
     };
 
     private static string Label(IModel model) =>
-        $"{(model.Alias == SpeechModel ? "Whisper" : "Qwen")} / {model.Info.Runtime?.DeviceType}";
+        $"Qwen / {model.Info.Runtime?.DeviceType}";
 
     public void Dispose()
     {

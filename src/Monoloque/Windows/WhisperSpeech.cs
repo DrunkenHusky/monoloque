@@ -7,40 +7,43 @@ using Monoloque.Core;
 namespace Monoloque.Windows;
 
 // LocalAi chooses the device tier. A failed native backend is skipped for the remaining chunks.
-internal sealed class RyzenSpeech(string root, bool medium = false)
+internal sealed class WhisperSpeech(string root)
 {
-    internal const string Model = "ggml-small-q5_1.bin";
-    internal const string Encoder = "ggml-small-q5_1-encoder-vitisai.rai";
-    internal const long ModelBytes = 190085487;
-    internal const long EncoderBytes = 123362428;
-    internal const string MediumModel = "ggml-medium-q5_0.bin";
-    internal const string MediumEncoder = "ggml-medium-q5_0-encoder-vitisai.rai";
-    internal const long MediumModelBytes = 539212467;
-    internal const long MediumEncoderBytes = 358710712;
-    private string ModelFile => Path.Combine(Cache(root), medium ? MediumModel : Model);
+    internal const string Name = "Whisper Medium";
+    internal const string Model = "ggml-medium-q5_0.bin";
+    internal const string Encoder = "ggml-medium-q5_0-encoder-vitisai.rai";
+    internal const long ModelBytes = 539212467;
+    internal const long EncoderBytes = 358710712;
+    private string ModelFile => Path.Combine(Cache(root), Model);
     internal static string Cache(string root) => Path.Combine(root, "amd-whisper");
 
     internal static bool IsRyzenAi => RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
         Registry.GetValue(@"HKEY_LOCAL_MACHINE\HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString", "") is string cpu &&
         cpu.Contains("Ryzen AI", StringComparison.OrdinalIgnoreCase);
 
-    private static readonly string[] Backends = ["npu", "vulkan"];
+    internal static string[] AvailableBackends => IsRyzenAi ? ["npu", "vulkan", "cpu"] :
+        RuntimeInformation.ProcessArchitecture == Architecture.X64 ? ["vulkan", "cpu"] : ["cpu"];
     private readonly HashSet<string> failedBackends = [];
     internal string? FallbackReason { get; private set; }
 
     internal bool HasProtectedWorker() =>
-        Backends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
+        AvailableBackends.Select(InstalledWorker).Any(exe => exe is not null && OfflinePolicy.IsProtected(exe));
 
     private string? InstalledWorker(string backend)
     {
         var folder = Path.Combine(AppContext.BaseDirectory, "engines", backend);
         var exe = Path.Combine(folder, "whisper-cli.exe");
-        if (!HasFile(ModelFile, medium ? MediumModelBytes : ModelBytes) ||
-            (backend == "npu" && !HasFile(Path.Combine(Cache(root), medium ? MediumEncoder : Encoder), medium ? MediumEncoderBytes : EncoderBytes)))
+        if (!HasFile(ModelFile, ModelBytes) ||
+            (backend == "npu" && !HasFile(Path.Combine(Cache(root), Encoder), EncoderBytes)))
             return null;
-        foreach (var name in new[] { "whisper-cli.exe", "whisper.dll", "ggml.dll", "ggml-cpu.dll", "ggml-base.dll",
-            backend == "npu" ? "flexmlrt.dll" : "ggml-vulkan.dll" })
-            if (!HasFile(Path.Combine(folder, name))) return null;
+        if (!HasFile(exe)) return null;
+        if (RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
+            !new[] { "whisper.dll", "ggml.dll", "ggml-cpu.dll", "ggml-base.dll" }
+                .All(name => HasFile(Path.Combine(folder, name))))
+            return null;
+        if (backend == "npu" && !HasFile(Path.Combine(folder, "flexmlrt.dll")) ||
+            backend == "vulkan" && !HasFile(Path.Combine(folder, "ggml-vulkan.dll")))
+            return null;
         return exe;
     }
 
@@ -59,10 +62,19 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             return null;
 
         var exe = InstalledWorker(backend);
-        var label = (medium ? "Whisper Medium" : "Whisper Small") +
-            (backend == "npu" ? " / AMD NPU (Encoder) + CPU" : " / Vulkan GPU");
+        if (backend == "npu" && exe is not null && !File.Exists(Path.Combine(AmdDriver, "xrt_coreutil.dll")) &&
+            !File.Exists(Path.Combine(Environment.SystemDirectory, "xrt_coreutil.dll")))
+            FallbackReason ??= T.Get("RyzenXrtMissing");
+        var label = Name + (backend switch
+        {
+            "npu" => " / AMD NPU (Encoder) + CPU",
+            "vulkan" => " / Vulkan GPU",
+            _ => " / CPU"
+        });
         if (exe is null)
-            FallbackReason ??= T.Get("RyzenSetup");
+        {
+            if (backend == "npu") FallbackReason ??= T.Get("RyzenSetup");
+        }
         else if (!OfflinePolicy.IsProtected(exe))
             FallbackReason ??= T.Get("FirewallRequired");
         else
@@ -75,12 +87,18 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
                 var part = await RunAsync(exe, ModelFile, wave, language, backend, () =>
                     progress(T.Format("ProgressSpeech", label, index)), timeout.Token, preferAccuracy);
                 if (part is not null)
+                {
+                    if (backend == "npu") FallbackReason = null;
                     return new(part.Value.Text, label, part.Value.Language);
+                }
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested)
+            {
+                if (backend == "npu") FallbackReason ??= T.Get("RyzenTimeout");
+            }
             catch (Exception error) when (!token.IsCancellationRequested &&
                 error is Win32Exception or IOException or InvalidDataException or System.Text.Json.JsonException) { }
-            FallbackReason ??= T.Get("RyzenUnavailable");
+            if (backend == "npu") FallbackReason ??= T.Get("RyzenUnavailable");
         }
         failedBackends.Add(backend);
         return null;
@@ -88,9 +106,12 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
 
     internal static bool IsActive(string backend, string message) => backend == "npu"
         ? message.EndsWith(": Vitis AI encoder model loaded", StringComparison.Ordinal) ||
-          message.EndsWith(": Vitis AI encoder + cross projection model loaded", StringComparison.Ordinal)
+          message.EndsWith(": Vitis AI encoder + cross projection model loaded", StringComparison.Ordinal) ||
+          message.EndsWith(": Vitis AI model loaded", StringComparison.Ordinal)
         : message.StartsWith("whisper_backend_init_gpu: using Vulkan", StringComparison.Ordinal) &&
           message.EndsWith(" backend", StringComparison.Ordinal);
+
+    private static string AmdDriver => Path.Combine(Environment.SystemDirectory, "AMD");
 
     private static async Task<(string Text, string Language)?> RunAsync(string exe, string model, string wave, string language,
         string backend, Action active, CancellationToken token, bool preferAccuracy)
@@ -108,18 +129,19 @@ internal sealed class RyzenSpeech(string root, bool medium = false)
             "-l", language.Length == 0 ? "auto" : Language.SpeechCode(language),
             "-bs", candidates, "-bo", candidates, "-nt", "-oj", "-of", prefix })
             info.ArgumentList.Add(arg);
+        if (backend == "cpu") info.ArgumentList.Add("-ng");
         // AMD's Windows NPU driver installs its XRT userspace runtime here on Ryzen AI PCs.
-        var driver = Path.Combine(Environment.SystemDirectory, "AMD");
-        if (backend == "npu" && Directory.Exists(driver))
-            info.Environment["PATH"] = driver + ";" + info.Environment["PATH"];
+        if (backend == "npu" && Directory.Exists(AmdDriver))
+            info.Environment["PATH"] = AmdDriver + ";" + info.Environment["PATH"];
         info.Environment.Remove("GGML_BACKEND_PATH");
         info.Environment.Remove("OVERRIDE_VITISAI_MODEL_PATH");
         info.Environment.Remove("WHISPER_ARG_DEVICE");
-        using var process = Process.Start(info) ?? throw new InvalidOperationException(T.Get("RyzenUnavailable"));
+        using var process = Process.Start(info) ?? throw new IOException(T.Format("LocalModelUnavailable", Name));
         try
         {
             var drain = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
-            var confirmed = false;
+            var confirmed = backend == "cpu";
+            if (confirmed) active();
             while (await process.StandardError.ReadLineAsync(token) is { } line)
             {
                 if (!confirmed && IsActive(backend, line))

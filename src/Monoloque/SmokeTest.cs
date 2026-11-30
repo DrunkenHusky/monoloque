@@ -40,7 +40,7 @@ internal static class SmokeTest
                 try
                 {
                     Check(!await panel.StartRecordingAsync(interactive: false) &&
-                        panel.DetailText.Text.Contains(LocalAi.SpeechModel, StringComparison.OrdinalIgnoreCase) &&
+                        panel.DetailText.Text.Contains(WhisperSpeech.Name, StringComparison.OrdinalIgnoreCase) &&
                         !Directory.EnumerateFiles(root, "*.mqa").Any(), "Missing models block capture before microphone access");
                 }
                 finally { preflightFrame.Continue = false; }
@@ -113,9 +113,9 @@ internal static class SmokeTest
             var recovered = store.LoadDraft();
             Check(recovered?.Id == draft.Id && recovered.IsInstant == true && recovered.CopiedItems.Count == 0,
                 "Recovery preserves the instant mode and excludes transient clipboard items");
-            var pendingWriting = new Draft { MediumSpeech = true, Action = new() { Name = "Memo", Prompt = "Write a memo" } };
-            Check(ModelSetup.RequiredModels(new(), pendingWriting) == (true, true) &&
-                ModelSetup.RequiredModels(new() { Language = "de", TargetLanguage = "de" }, null) == (false, false),
+            var pendingWriting = new Draft { Action = new() { Name = "Memo", Prompt = "Write a memo" } };
+            Check(ModelSetup.NeedsTextModel(new(), pendingWriting) &&
+                !ModelSetup.NeedsTextModel(new() { Language = "de", TargetLanguage = "de" }, null),
                 "Setup covers the saved draft after a mode change and skips same-language translation");
             VerifyModelFiles(root);
             var privateAudio = store.AudioPath(draft);
@@ -192,10 +192,11 @@ internal static class SmokeTest
             var joined = TextProcessing.TransformAsync(longText, "German", (_, part) => Task.FromResult(part))
                 .GetAwaiter().GetResult();
             Check(joined == longText, "Chunk boundaries preserve paragraphs and unspaced writing systems");
-            Check(RyzenSpeech.IsActive("npu", "whisper_init_state: Vitis AI encoder model loaded") &&
-                !RyzenSpeech.IsActive("npu", "whisper_init_state: failed to load Vitis AI model") &&
-                RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: using Vulkan0 backend") &&
-                !RyzenSpeech.IsActive("vulkan", "whisper_backend_init_gpu: failed to initialize Vulkan0 backend"),
+            Check(WhisperSpeech.IsActive("npu", "whisper_init_state: Vitis AI encoder model loaded") &&
+                WhisperSpeech.IsActive("npu", "whisper_init_state: Vitis AI model loaded") &&
+                !WhisperSpeech.IsActive("npu", "whisper_init_state: failed to load Vitis AI model") &&
+                WhisperSpeech.IsActive("vulkan", "whisper_backend_init_gpu: using Vulkan0 backend") &&
+                !WhisperSpeech.IsActive("vulkan", "whisper_backend_init_gpu: failed to initialize Vulkan0 backend"),
                 "Hardware labels require a runtime confirmation");
             VerifyAcceleratorFallback().GetAwaiter().GetResult();
             VerifySetupHost(root);
@@ -232,7 +233,7 @@ internal static class SmokeTest
             }
             T.Apply("en");
             OfflinePolicy.RequireProtection();
-            var inventory = local.CheckInstallationAsync(false, true, true, timeout.Token).GetAwaiter().GetResult();
+            var inventory = local.CheckInstallationAsync(true, true, timeout.Token).GetAwaiter().GetResult();
             Check(inventory.Speech && inventory.Translation && local.LoadedModels == 0, "Offline model preflight does not load weights");
             double duration;
             using (var audio = new WaveFileReader(sample))
@@ -243,7 +244,8 @@ internal static class SmokeTest
                 var started = Stopwatch.GetTimestamp();
                 var result = local.TranscribeAsync([sample], "en", Progress, timeout.Token).GetAwaiter().GetResult();
                 var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
-                Check(result.Text.Contains("country", StringComparison.OrdinalIgnoreCase), "Real audio transcription");
+                Check(result.Engine.StartsWith(WhisperSpeech.Name, StringComparison.Ordinal) &&
+                    result.Text.Contains("country", StringComparison.OrdinalIgnoreCase), "Real audio transcription uses Whisper Medium");
                 File.AppendAllLines(report, [FormattableString.Invariant(
                     $"PASS speech {phase} | {result.Engine} | audio={duration:F2}s elapsed={elapsed:F2}s RTF={elapsed / duration:F3}")]);
             }
@@ -260,10 +262,12 @@ internal static class SmokeTest
             if (question is not null)
             {
                 var automatic = local.TranscribeAsync([question], "", Progress, timeout.Token).GetAwaiter().GetResult();
+                Check(automatic.Language == "de", "Whisper Medium detects German from the waveform");
                 File.AppendAllLines(report, [$"Synthetic question, automatic ASR: {automatic.Language} | {automatic.Text} | Windows language: {OfflineLanguage.Detect(automatic.Text)}"]);
                 VerifyInstalledImport(local, question, "", "über dich", "de");
                 File.AppendAllLines(report, ["PASS installed panel retained the spoken German question with polishing enabled"]);
                 VerifyInstantDictation(local, question, sample, Progress);
+                VerifyLivePreview(local, question, Progress);
                 File.AppendAllLines(report, ["PASS offline live dictation preserved all three visits when returning to a cell"]);
             }
             var probe = Task.Run(() => local.VerifySpeechAsync(Progress, timeout.Token)).GetAwaiter().GetResult();
@@ -374,8 +378,8 @@ internal static class SmokeTest
 
         Check(KeyboardDestination.PrintableText("Grüsse\r\n🙂\tText\b") == "Grüsse 🙂 Text",
             "Keyboard fallback emits characters without Enter, Tab or Backspace");
-        Check(InstantDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: true) &&
-            !InstantDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: false),
+        Check(LiveDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: true) &&
+            !LiveDictation.ShouldCloseSpan(200, 80, true, 100, keyboard: false),
             "A short pause finalizes a keyboard section but keeps normal revisions");
     }
 
@@ -416,13 +420,70 @@ internal static class SmokeTest
         public void InsertAfter(string text) => document.Text = document.Text.Insert(End, text);
     }
 
+    private static void VerifyLivePreview(LocalAi local, string voice, Action<string> progress)
+    {
+        var folder = Directory.CreateTempSubdirectory("Monoloque-preview-test-");
+        try
+        {
+            var store = new DraftStore(folder.FullName);
+            var draft = new Draft { IsInstant = false, Language = "de" };
+            using var input = new WaveFileReader(voice);
+            var bytes = new byte[checked((int)input.Length)];
+            input.ReadExactly(bytes);
+            var rate = input.WaveFormat.AverageBytesPerSecond;
+            var silence = new byte[rate];
+            using (var output = new PrivateRecording(store.AudioPath(draft), input.WaveFormat))
+            {
+                output.Write(bytes, 0, bytes.Length);
+                output.Write(silence, 0, silence.Length);
+            }
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+            var frame = new DispatcherFrame();
+            var operation = Dispatcher.CurrentDispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    var preview = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var live = new LiveDictation(local, store, draft, new Preferences(), rate, _ => { }, timeout.Token,
+                        text => preview.TrySetResult(text));
+                    var end = bytes.Length + silence.Length;
+                    try
+                    {
+                        live.Tick(0);
+                        live.Tick(bytes.Length, level: 0.3f);
+                        live.Tick(end);
+                        var displayed = await preview.Task.WaitAsync(timeout.Token);
+                        Check(displayed.Contains("über dich", StringComparison.OrdinalIgnoreCase),
+                            "Live preview receives German text before capture stops");
+                    }
+                    catch
+                    {
+                        await live.AbortAsync();
+                        throw;
+                    }
+
+                    var result = await live.FinishSpeechAsync(end, timeout.Token, progress);
+                    Check(result.Engine.StartsWith(WhisperSpeech.Name, StringComparison.Ordinal) &&
+                        result.Text.Contains("über dich", StringComparison.OrdinalIgnoreCase),
+                        "Final speech reuses the text already recognized during the preview");
+                    progress("PASS live transcript updates before stop with Whisper Medium");
+                }
+                finally { frame.Continue = false; }
+            }).Task.Unwrap();
+            Dispatcher.PushFrame(frame);
+            operation.GetAwaiter().GetResult();
+        }
+        finally { DraftStore.TryDeleteWork(folder.FullName); }
+    }
+
     private static void VerifyInstantDictation(LocalAi local, string firstAudio, string secondAudio, Action<string> progress)
     {
         var folder = Directory.CreateTempSubdirectory("Monoloque-live-");
         try
         {
             var store = new DraftStore(folder.FullName);
-            var draft = new Draft();
+            var draft = new Draft { IsInstant = true };
             progress("Preparing live dictation fixtures");
             var firstInput = ReadSamples(firstAudio);
             var secondInput = ReadSamples(secondAudio);
@@ -442,7 +503,7 @@ internal static class SmokeTest
             {
                 try
                 {
-                    var live = new InstantDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
+                    var live = new LiveDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
                         _ => { }, timeout.Token);
                     // Simulate A1, B1, A1 being selected while recognition is still pending.
                     live.ObserveTarget(0, Bind(a));
@@ -460,7 +521,7 @@ internal static class SmokeTest
                     Check(sentenceEnd > 0 && result.Text == first[..sentenceEnd] + " " + second + first[sentenceEnd..],
                         "Live history follows spoken order across destinations");
 
-                    var cancelled = new InstantDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
+                    var cancelled = new LiveDictation(local, store, draft, new Preferences(), firstInput.Format.AverageBytesPerSecond,
                         _ => { }, timeout.Token);
                     cancelled.ObserveTarget(0, Bind(a));
                     try

@@ -33,7 +33,8 @@ public partial class Panel : Window
     private Phase phase;
     private Draft? draft;
     private MicrophoneCapture? microphone;
-    private InstantDictation? instant;
+    private LiveDictation? liveDictation;
+    private string liveText = "";
     private Task? stopping;
     private FileSystemWatcher? screenshotsWatcher;
     private CancellationTokenSource? workCancellation;
@@ -102,6 +103,7 @@ public partial class Panel : Window
             var appIcon = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath!);
             tray.Icon = appIcon ?? System.Drawing.SystemIcons.Application;
             tray.DoubleClick += (_, _) => ShowPanel(activate: true);
+            tray.BalloonTipClicked += async (_, _) => await InstallNotifiedUpdateAsync();
             UpdateTray();
             tray.Visible = true;
             store.CleanWorkDirectories();
@@ -256,11 +258,11 @@ public partial class Panel : Window
                 progress(T.Get("CheckingModels"));
                 var canToggle = !instantMode && !string.IsNullOrEmpty(preferences.TargetLanguage) &&
                     !Core.Language.Matches(next.Language, preferences.TargetLanguage);
-                var installed = await Task.Run(() => local.CheckInstallationAsync(next.MediumSpeech, next.NeedsTextModel || canToggle,
-                    preferences.AllowCpuTranslation, token, next.Language.Length == 0), token);
+                var installed = await Task.Run(() => local.CheckInstallationAsync(next.NeedsTextModel || canToggle,
+                    preferences.AllowCpuTranslation, token), token);
                 token.ThrowIfCancellationRequested();
                 translationInstalled = installed.Translation;
-                missing = !installed.Speech ? (next.MediumSpeech ? "Whisper Medium" : LocalAi.SpeechModel) :
+                missing = !installed.Speech ? WhisperSpeech.Name :
                     (next.Action is not null || next.NeedsTranslation && next.Language.Length > 0) && !installed.Translation ? LocalAi.TextModel : null;
             });
         }
@@ -297,9 +299,9 @@ public partial class Panel : Window
             CleanScreenshots();
             store.SaveDraft(next);
             input = new MicrophoneCapture(preferences.Microphone, store.AudioPath(next));
-            if (next.IsInstant == true)
-                instant = new InstantDictation(local, store, next, preferences, input.BytesPerSecond,
-                    message => { detail = message; RenderDetails(); }, lifetime.Token);
+            liveText = "";
+            liveDictation = new LiveDictation(local, store, next, preferences, input.BytesPerSecond,
+                message => { detail = message; RenderDetails(); }, lifetime.Token, UpdateLivePreview);
             input.Start();
             microphone = input;
             draft = next;
@@ -314,7 +316,7 @@ public partial class Panel : Window
                 StartScreenshotWatcher(next);
             Desktop.Sound(preferences.Sounds);
             Render();
-            instant?.Tick(0);
+            liveDictation?.Tick(0);
             _ = ObserveMicrophoneAsync(input);
             return true;
         }
@@ -328,7 +330,7 @@ public partial class Panel : Window
                 draft = null;
                 phase = previousPhase;
             }
-            await AbortInstantAsync();
+            await AbortLiveDictationAsync();
             input?.Dispose();
             SafeDiscard(next);
             detail = T.Get("MicError");
@@ -389,7 +391,6 @@ public partial class Panel : Window
         Action = writingAction is null ? null : writingAction with { },
         PersonalStyle = writingAction is null ? "" : preferences.PersonalStyle,
         Language = preferences.Language,
-        MediumSpeech = preferences.MediumSpeech && RyzenSpeech.IsRyzenAi,
         IsInstant = instantMode,
         TargetLanguage = instantMode || skipTranslation ? "" : preferences.TargetLanguage,
         IncludeContext = !skipContext && preferences.Context.Length > 0,
@@ -410,7 +411,7 @@ public partial class Panel : Window
         if (phase != Phase.Recording || microphone is null)
             return;
 
-        instant?.Tick(microphone.BytesWritten, microphone.Level);
+        liveDictation?.Tick(microphone.BytesWritten, microphone.Level);
         LevelMeter.Value = Math.Min(1, Math.Sqrt(microphone.Level) * 1.35);
         if (displayedSecond != (int)elapsed.Elapsed.TotalSeconds)
             UpdateRecordingStatus();
@@ -430,10 +431,11 @@ public partial class Panel : Window
         return ProcessDraftAsync(capture, interrupted);
     }
 
-    private async Task AbortInstantAsync()
+    private async Task AbortLiveDictationAsync()
     {
-        var live = instant;
-        instant = null;
+        var live = liveDictation;
+        liveDictation = null;
+        liveText = "";
         if (live is not null) await live.AbortAsync();
     }
 
@@ -451,7 +453,7 @@ public partial class Panel : Window
     {
         // Stop accepting audio immediately. Live inference may take time to cancel.
         var microphoneStop = EndMicrophoneAsync();
-        try { await AbortInstantAsync(); }
+        try { await AbortLiveDictationAsync(); }
         finally
         {
             try { await microphoneStop; }
@@ -478,7 +480,7 @@ public partial class Panel : Window
         {
             await RunWorkAsync(async (progress, token) =>
             {
-                var live = instant;
+                var live = liveDictation;
                 using (live?.CancelWith(token) ?? default(CancellationTokenRegistration))
                 {
                     if (capture is not null)
@@ -489,18 +491,31 @@ public partial class Panel : Window
                     token.ThrowIfCancellationRequested();
                     store.SaveDraft(pending);
                 }
-                instant = null;
+                liveDictation = null;
                 Dictation result;
                 try
                 {
-                    result = live is not null
-                        ? await live.FinishAsync(capture!.BytesWritten, token, progress)
-                        : await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token), token);
+                    if (live is not null && pending.IsInstant == true)
+                        result = await live.FinishAsync(capture!.BytesWritten, token, progress);
+                    else
+                    {
+                        SpeechPart? recognized = null;
+                        if (live is not null)
+                        {
+                            try { recognized = await live.FinishSpeechAsync(capture!.BytesWritten, token, progress); }
+                            catch (InvalidOperationException) when (!token.IsCancellationRequested)
+                            {
+                                // Retry from the retained recording if the live decoder failed.
+                            }
+                        }
+                        result = await Task.Run(() => pipeline.RunAsync(pending, preferences, progress, token, recognized), token);
+                    }
                 }
                 catch (COMException error) { throw new InvalidDataException(T.Get("InvalidMedia"), error); }
 
                 token.ThrowIfCancellationRequested();
                 store.Complete(pending);
+                liveText = "";
                 draft = null;
                 skipContext = false;
                 skipTranslation = false;
@@ -518,7 +533,7 @@ public partial class Panel : Window
         }
         catch (Exception error)
         {
-            await AbortInstantAsync();
+            await AbortLiveDictationAsync();
             phase = Phase.Failed;
             detail = interrupted ? T.Get("MicError") :
                 error is OperationCanceledException ? T.Get("Recovery") : error.Message;
@@ -567,11 +582,9 @@ public partial class Panel : Window
             await RunWorkAsync(async (progress, token) =>
             {
                 await Task.Run(() => local.ReleaseModelsAsync(token), token);
-                var (medium, text) = ModelSetup.RequiredModels(CreateDraft(), draft);
-                var label = await ModelSetup.PrepareAsync(medium && RyzenSpeech.IsRyzenAi, text, progress, token);
-                detail = RyzenSpeech.IsRyzenAi
-                    ? await Task.Run(() => local.VerifySpeechAsync(progress, token, draft?.MediumSpeech ?? preferences.MediumSpeech), token)
-                    : T.Format("Prepared", label);
+                var text = ModelSetup.NeedsTextModel(CreateDraft(), draft);
+                await ModelSetup.PrepareAsync(text, progress, token);
+                detail = await Task.Run(() => local.VerifySpeechAsync(progress, token), token);
             });
         }
         catch (Exception error)
@@ -1057,7 +1070,6 @@ public partial class Panel : Window
             PersonalStyle = defaults.PersonalStyle,
             ImportedFile = path,
             IsInstant = false,
-            MediumSpeech = defaults.MediumSpeech,
             Language = defaults.Language,
             TargetLanguage = defaults.TargetLanguage,
             IncludeContext = defaults.IncludeContext
@@ -1465,13 +1477,27 @@ public partial class Panel : Window
         NextButton.IsEnabled = historyIndex > 0;
         MeterRow.Visibility = Visible(recording || phase == Phase.Busy);
         LevelMeter.IsIndeterminate = phase == Phase.Busy;
-        Preview.Visibility = Visible(ready && result is not null);
-        if (ready && result is not null && Preview.Text != result.Text)
-        {
-            Preview.Text = result.Text;
-            Preview.FlowDirection = Core.Language.IsRightToLeft(result.Text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
-        }
+        var showLive = (recording || phase == Phase.Busy) && liveText.Length > 0;
+        SetPreview(showLive ? liveText : ready ? result?.Text ?? "" : "", showLive);
         RenderDetails();
+    }
+
+    private void UpdateLivePreview(string text)
+    {
+        if (phase is not (Phase.Recording or Phase.Busy)) return;
+        liveText = text;
+        SetPreview(text, live: true);
+    }
+
+    private void SetPreview(string text, bool live)
+    {
+        Preview.Visibility = Visible(text.Length != 0);
+        System.Windows.Automation.AutomationProperties.SetName(Preview, T.Get(live ? "LivePreview" : "Result"));
+        if (Preview.Text == text) return;
+        Preview.Text = text;
+        Preview.FlowDirection = Core.Language.IsRightToLeft(text) ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
+        if (live) Preview.ScrollToEnd();
+        else Preview.ScrollToHome();
     }
 
     private void RenderDetails()

@@ -20,7 +20,7 @@ internal static class ModelSetup
     // This entry point receives no recordings, preferences, cache paths or other input from the UI.
     public static async Task<int> RunHostAsync(string[] args)
     {
-        if (!IsHelperProcess || args is not ["--prepare" or "--prepare-ryzen" or "--prepare-medium" or "--prepare-speech" or "--prepare-speech-medium"])
+        if (!IsHelperProcess || args is not ["--prepare" or "--prepare-speech" or "--prepare-vulkan-text"])
             return 2;
 
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Monoloque");
@@ -47,41 +47,35 @@ internal static class ModelSetup
                 }
             }
 
-            var medium = args[0].EndsWith("-medium", StringComparison.Ordinal);
-            var translation = !args[0].StartsWith("--prepare-speech", StringComparison.Ordinal);
-            var nativeOnly = args is ["--prepare-ryzen"];
-            var nativePrepared = false;
-            if (nativeOnly || RyzenSpeech.IsRyzenAi)
+            if (args is ["--prepare-vulkan-text"])
             {
-                try
-                {
-                    await RyzenModelSetup.PrepareAsync(root, medium, translation, Report, CancellationToken.None);
-                    nativePrepared = true;
-                }
-                catch (Exception error) when (!nativeOnly && !medium &&
-                    error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException)
-                {
-                    // The standard Foundry setup can still prepare a usable model.
-                }
-            }
-            if (nativeOnly)
+                await WhisperModelSetup.PrepareAsync(root, false, false, true, Report, CancellationToken.None);
                 return 0;
-
-            string label;
-            try
-            {
-                label = await local.PrepareAsync(translation, Report, CancellationToken.None);
-                if (nativePrepared)
-                    label = "AMD Whisper · " + label;
             }
-            catch (Exception error) when (nativePrepared &&
-                error is FoundryLocalException or HttpRequestException or InvalidOperationException or IOException or UnauthorizedAccessException)
+            await WhisperModelSetup.PrepareAsync(root, true, false, false, Report, CancellationToken.None);
+            var translation = args is ["--prepare"];
+            bool nativeTextReady = false;
+            if (WhisperSpeech.IsRyzenAi)
             {
-                // A failed Foundry backup does not invalidate a complete, protected native installation.
-                if (!new RyzenSpeech(root, medium).HasProtectedWorker() ||
-                    translation && (!VulkanTranslation.Installed(root) || !OfflinePolicy.IsProtected(VulkanTranslation.Worker)))
-                    throw;
-                label = translation ? "AMD Whisper · Qwen / Vulkan" : "AMD Whisper";
+                try { await WhisperModelSetup.PrepareAsync(root, false, true, false, Report, CancellationToken.None); }
+                catch (Exception error) when (DownloadFailure(error)) { }
+                if (translation)
+                {
+                    try
+                    {
+                        await WhisperModelSetup.PrepareAsync(root, false, false, true, Report, CancellationToken.None);
+                        nativeTextReady = VulkanTranslation.Installed(root) && OfflinePolicy.IsProtected(VulkanTranslation.Worker);
+                    }
+                    catch (Exception error) when (DownloadFailure(error)) { }
+                }
+            }
+
+            var label = WhisperSpeech.Name;
+            if (translation)
+            {
+                try { label += " · " + await local.PrepareTextAsync(Report, CancellationToken.None); }
+                catch (Exception error) when (nativeTextReady && (DownloadFailure(error) || error is FoundryLocalException or InvalidOperationException))
+                { label += " · Qwen / Vulkan"; }
             }
             Console.WriteLine(ReadyPrefix + SafeLine(label));
             return 0;
@@ -95,10 +89,13 @@ internal static class ModelSetup
     private static string SafeLine(string value) =>
         new(value.Take(MaxLineLength - ProgressPrefix.Length).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
 
-    internal static (bool Medium, bool Text) RequiredModels(Draft selected, Draft? recovery) =>
-        (selected.MediumSpeech || recovery?.MediumSpeech == true, selected.NeedsTextModel || recovery?.NeedsTextModel == true);
+    private static bool DownloadFailure(Exception error) =>
+        error is HttpRequestException or IOException or InvalidDataException or UnauthorizedAccessException or OperationCanceledException;
 
-    public static async Task<string> PrepareAsync(bool medium, bool translation, Action<string> progress, CancellationToken token)
+    internal static bool NeedsTextModel(Draft selected, Draft? recovery) =>
+        selected.NeedsTextModel || recovery?.NeedsTextModel == true;
+
+    public static async Task<string> PrepareAsync(bool translation, Action<string> progress, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var path = Path.Combine(AppContext.BaseDirectory, HelperName);
@@ -113,7 +110,7 @@ internal static class ModelSetup
             RedirectStandardOutput = true,
             StandardOutputEncoding = Encoding.UTF8
         };
-        info.ArgumentList.Add((translation ? "--prepare" : "--prepare-speech") + (medium ? "-medium" : ""));
+        info.ArgumentList.Add(translation ? "--prepare" : "--prepare-speech");
         using var child = Process.Start(info) ?? throw new InvalidOperationException(T.Get("SetupFailed"));
         // Redirected pipe reads on Windows can stay blocked until the child writes again.
         // Terminate it immediately on cancellation to unblock the reader as well.

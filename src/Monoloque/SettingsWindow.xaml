@@ -55,7 +55,7 @@
             </DockPanel>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource RecordingLimit}" Target="{Binding ElementName=LimitBox}"/>
             <TextBox x:Name="LimitBox" Width="85" HorizontalAlignment="Left"/>
-            <CheckBox x:Name="MediumBox" Content="{DynamicResource MediumSpeech}"/>
+            <TextBlock Style="{StaticResource Hint}" Text="{DynamicResource MediumSpeech}"/>
             <CheckBox x:Name="PolishBox" Content="{DynamicResource PolishOption}"/>
             <Label Style="{StaticResource FieldLabel}" Content="{DynamicResource Target}" Target="{Binding ElementName=TargetBox}"/>
             <ComboBox x:Name="TargetBox" DisplayMemberPath="Label" SelectedValuePath="Id"/>

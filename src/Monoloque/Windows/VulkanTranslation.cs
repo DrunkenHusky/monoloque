@@ -17,7 +17,7 @@ internal sealed partial class VulkanTranslation
 
     internal static bool Installed(string root)
     {
-        var path = Path.Combine(RyzenSpeech.Cache(root), Model);
+        var path = Path.Combine(WhisperSpeech.Cache(root), Model);
         return LocalPath.IsLocal(path) && new FileInfo(path) is { Exists: true, Length: ModelBytes } &&
             LocalPath.IsLocal(Worker) && File.Exists(Worker) &&
             new[] { "llama-completion-impl.dll", "llama-common.dll", "llama.dll", "ggml.dll", "ggml-base.dll",
@@ -36,7 +36,7 @@ internal sealed partial class VulkanTranslation
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | PipeOptions.FirstPipeInstance);
         var info = new ProcessStartInfo(Worker)
         {
-            WorkingDirectory = RyzenSpeech.Cache(root), UseShellExecute = false, CreateNoWindow = true,
+            WorkingDirectory = WhisperSpeech.Cache(root), UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8
         };
         foreach (var arg in new[] { "--offline", "-m", Model, "--device", "Vulkan0", "-ngl", "all", "--no-warmup",

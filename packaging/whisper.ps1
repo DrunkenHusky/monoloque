@@ -2,6 +2,7 @@ param([Parameter(Mandatory)][string]$PublishPath)
 $ErrorActionPreference = 'Stop'
 $version = 'v1.8.4'
 $digests = @{
+    cpu = '2f494218bce1ea61dfcd88c318c4747b44e497789c993f2e7f81feabe94dfd8d'
     npu = '7e191e6dc9a2407b4cb55df49f2582afba51d417b3409edf22552047d4f9b177'
     vulkan = 'e0d20a0f92e31b98adc0faf71172efc810b701e6391a9d858ca045bff26f77cd'
 }
@@ -17,7 +18,8 @@ foreach ($backend in $digests.Keys) {
     if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $digests[$backend]) { throw "$asset checksum mismatch" }
     $folder = (New-Item -ItemType Directory -Force "$PublishPath/engines/$backend").FullName
     $files = @('ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'whisper.dll', 'whisper-cli.exe')
-    $files += if ($backend -eq 'npu') { 'flexmlrt.dll' } else { 'ggml-vulkan.dll' }
+    if ($backend -eq 'npu') { $files += 'flexmlrt.dll' }
+    if ($backend -eq 'vulkan') { $files += 'ggml-vulkan.dll' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         foreach ($file in $files) {
@@ -26,7 +28,7 @@ foreach ($backend in $digests.Keys) {
     } finally { $archive.Dispose() }
     Copy-Item "$($crt.FullName)/*.dll" $folder
 }
-Copy-Item "$PSScriptRoot/LICENSE-whisper.txt" "$PublishPath/engines/"
+Copy-Item "$PSScriptRoot/LICENSE-whisper.txt","$PSScriptRoot/LICENSE-Whisper-model.txt" "$PublishPath/engines/"
 
 # Only ship the offline completion executable and the backends it needs.
 $asset = 'llama-b12823-bin-win-vulkan-x64.zip'

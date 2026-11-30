@@ -87,9 +87,10 @@ jobs:
         shell: pwsh
         run: ./packaging/whisper.ps1 -PublishPath artifacts/app
 
-      - name: Package the offline audio language detector
+      - name: Build the pinned ARM64 Whisper runtime
+        if: matrix.arch == 'arm64'
         shell: pwsh
-        run: ./packaging/language.ps1 -PublishPath artifacts/app -Arch $env:ARCH
+        run: ./packaging/whisper-arm64.ps1 -PublishPath artifacts/app
 
       - name: Build Inno Setup installer
         shell: pwsh
@@ -139,6 +140,10 @@ jobs:
           $invalidUpdateRequest = Start-Process $updateHost -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($invalidUpdateRequest.ExitCode -ne 2) { throw 'The update helper accepted an app command' }
           Assert-ProtectedExecutable $binary
+          $cpu = Join-Path $dir 'engines\cpu\whisper-cli.exe'
+          Assert-ProtectedExecutable $cpu
+          & $cpu --help
+          if ($LASTEXITCODE) { throw 'CPU speech runtime failed to start' }
           if ($env:ARCH -eq 'x64') {
             foreach ($backend in 'npu', 'vulkan', 'translation') {
               $name = if ($backend -eq 'translation') { 'llama-completion.exe' } else { 'whisper-cli.exe' }
@@ -195,6 +200,7 @@ jobs:
           Stop-Process -InputObject $restarted -Force
           $restarted | Wait-Process -Timeout 10
           Assert-ProtectedExecutable $binary
+          Assert-ProtectedExecutable $cpu
           $test = Start-Process $binary -ArgumentList '--verify-offline-policy' -Wait -PassThru
           if ($test.ExitCode) { throw 'App failed to recognize its installed firewall rule' }
           $report = Join-Path $env:RUNNER_TEMP 'monoloque-smoke.txt'
@@ -233,25 +239,18 @@ jobs:
             throw "Offline model test failed ($($test.ExitCode))"
           }
 
-      - name: Exercise the packaged Whisper decoder with a real question
+      - name: Exercise the packaged Vulkan text runtime
         if: matrix.arch == 'x64' && (startsWith(github.ref, 'refs/tags/v') || inputs.test_models)
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'monoloque-installed'
-          $setup = Start-Process (Join-Path $dir 'Monoloque.ModelSetup.exe') -ArgumentList '--prepare-ryzen' -Wait -PassThru
-          if ($setup.ExitCode) { throw 'Pinned AMD model download failed' }
+          $setup = Start-Process (Join-Path $dir 'Monoloque.ModelSetup.exe') -ArgumentList '--prepare-vulkan-text' -Wait -PassThru
+          if ($setup.ExitCode) { throw 'Pinned Vulkan text model download failed' }
           $cache = Join-Path $env:LOCALAPPDATA 'Monoloque/amd-whisper'
-          $work = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/whisper-question").FullName
-          # Synthetic German question, generated offline with eSpeak NG.
-          Copy-Item .github/fixtures/diktatfrage.wav "$work/question.wav"
+          $work = (New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/translation-question").FullName
           Push-Location $work
           try {
-            # Hosted runners do not have a Ryzen NPU. Exercise the same quantized decoder explicitly on CPU.
-            & "$dir/engines/vulkan/whisper-cli.exe" -ng -m "$cache/ggml-small-q5_1.bin" -f question.wav -l de -nt -otxt -of question -bs 1 -bo 1
-            if ($LASTEXITCODE) { throw 'Packaged decoder failed' }
-            $text = Get-Content question.txt -Raw
-            if ($text -notmatch 'kannst du mir etwas erzählen über dich') { throw "Question transcription failed ($text)" }
-            Write-Host "PASS packaged Whisper, spoken question preserved ($text)"
+            # Verify the packaged fallback runtime with the same weights, on the runner's CPU.
             $prompt = "<|im_start|>system`nTranslate to German. Preserve questions and point of view. Output only the translation.<|im_end|>`n<|im_start|>user`nWhat would you like to see on my YouTube channel?<|im_end|>`n<|im_start|>assistant`n"
             [IO.File]::WriteAllText("$work/prompt.txt", $prompt)
             $translated = & "$dir/engines/translation/llama-completion.exe" --offline -m "$cache/qwen2.5-1.5b-instruct-q4_k_m.gguf" -ngl 0 --no-warmup -c 2048 -n 128 --temp 0 --no-conversation --no-display-prompt --color off -f prompt.txt
@@ -283,6 +282,11 @@ jobs:
           $binary = Join-Path $dir 'Monoloque.exe'
           if ((Test-Path $binary) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($binary)" -ErrorAction SilentlyContinue)) {
             throw 'Uninstall left the executable or its firewall rule behind'
+          }
+
+          $cpu = Join-Path $dir 'engines\cpu\whisper-cli.exe'
+          if ((Test-Path $cpu) -or (Get-NetFirewallRule -DisplayName "Monoloque Offline ($cpu)" -ErrorAction SilentlyContinue)) {
+            throw 'Uninstall left the CPU worker or its firewall rule behind'
           }
 
           if ($env:ARCH -eq 'x64') {
